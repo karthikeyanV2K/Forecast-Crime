@@ -1,0 +1,43 @@
+{
+  "city": "Chicago",
+  "timezone": "America/Chicago",
+  "target_hour": "2026-12-18T04:00:00",
+  "duration_minutes": 60,
+  "status": "pending",
+  "last_reported_hour": "2026-12-08T23:00:00",
+  "last_reported_count": 9,
+  "previous_24h_count": 490,
+  "comparable_hour_mean": 15.38,
+  "weather_day_ahead": {
+    "temperature_c": -1.1,
+    "rain_and_snow_mm": 0.0,
+    "wind_kmh": 14.5,
+    "temperature_change_3h_c": -0.1
+  },
+  "expected_incidents": 11.18,
+  "districts": {
+    "008": 0.9856,
+    "004": 0.8621,
+    "006": 0.7031,
+    "002": 0.6919,
+    "012": 0.685,
+    "025": 0.6537,
+    "009": 0.5808,
+    "018": 0.5283,
+    "001": 0.5207,
+    "019": 0.5069,
+    "003": 0.5049,
+    "011": 0.4988,
+    "007": 0.4942,
+    "015": 0.4228,
+    "016": 0.4045,
+    "005": 0.3398,
+    "014": 0.3307,
+    "022": 0.3286,
+    "017": 0.3283,
+    "010": 0.3193,
+    "024": 0.2665,
+    "020": 0.2276
+  },
+  "issued_utc": "2026-12-18T09:49:56.672592+00:00"
+}
