@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chicago · Hourly incident forecasts</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101e28;color:#f5f3ee;font:16px/1.5 system-ui}main{max-width:1050px;margin:auto;padding:4vw}header,section{border-bottom:1px solid #38505b;padding:20px 0}small,p{color:#b7c8d1}h1,h2,p{margin:6px 0}h1{font-size:clamp(26px,4vw,46px);letter-spacing:-.04em}h2{font-size:19px}strong{font-size:46px;font-weight:500;color:#77e1c2}b{color:#ffcf85}article{display:grid;grid-template-columns:1fr 1fr;gap:32px}table{width:100%;text-align:right;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{padding:6px 0;border-bottom:1px solid #253b49}td:first-child,th:first-child{text-align:left}i{display:block;background:#77e1c2;height:7px;border-radius:4px}td:nth-child(2){width:48%}a{color:#77e1c2} @media(max-width:650px){article{grid-template-columns:1fr}td:nth-child(2){width:35%}}
+</style>
+<main><header><small>CHICAGO &nbsp; / &nbsp; REPORTED INCIDENTS &nbsp; / &nbsp; LOCAL TIME</small>
+<h1 id="title">Hourly forecast</h1><b id="status">Loading…</b></header>
+<div id="content" hidden>
+<article><div>
+<section><h2>Expected across 22 districts</h2><strong id="estimate"></strong><p id="usual"></p><p id="conditions"></p></section>
+<section><h2>Latest published data used</h2><p id="last"></p><p>Reporting delays can exceed a week. Recent totals can change.</p></section>
+<section><h2>Historical evaluation</h2><p id="range"></p><p id="error"></p><p id="share"></p><p id="coverage"></p></section>
+<section><h2>Forecast verification</h2><p id="check"></p><div id="history"></div></section>
+</div><section><h2>Expected incidents by district</h2><p>These are average counts. They cannot pinpoint where the next incident will occur.</p>
+<table><thead><tr><th>District</th><th></th><th>Count</th></tr></thead><tbody id="rows"></tbody></table></section></article>
+<p>Sources &nbsp; <a href="https://data.cityofchicago.org/d/ijzp-q8t2">City of Chicago</a> · <a href="https://open-meteo.com/en/docs/previous-runs-api">Open-Meteo</a></p></div>
+<section id="sf" hidden><small>SAN FRANCISCO / SEPARATE PILOT / PACIFIC TIME</small>
+<h2>Dispatch activity and police incident forecasts</h2>
+<p id="calls"></p><p id="trial"></p><p id="scores"></p>
+<a href="https://data.sf.gov/d/gnap-fj3t">DataSF dispatches</a> ·
+<a href="https://data.sf.gov/d/wg3w-h783">Police incident reports</a></section></main>
+<script>
+const el=id=>document.getElementById(id), put=(id,text)=>el(id).textContent=text;
+const time=s=>s.slice(0,16).replace('T',' ');
+async function get(view){
+ const response=await fetch('./'+view+'.json',{cache:'no-store'});
+ const data=await response.json();if(!response.ok)throw Error(data.error);return data;
+}
+async function load(){
+ const [f,b,v]=await Promise.all(['latest','backtest','verified'].map(get));
+ const s=b.scores.weather,w=f.weather_day_ahead;
+ put('title',time(f.target_hour)+' · 60 minutes');
+ put('status',f.expired?'Forecast issued earlier · target hour has started or ended':'Upcoming hour · awaiting published counts');
+ put('estimate',f.expected_incidents.toFixed(1));
+ put('usual','Average for the same hour over eight comparable weekdays: '+f.comparable_hour_mean);
+ put('conditions',`Day-ahead weather forecast · ${w.temperature_c} °C · ${w.rain_and_snow_mm} mm precipitation · ${w.wind_kmh} km/h wind · ${w.temperature_change_3h_c} °C change over 3 hours`);
+ put('last',time(f.last_reported_hour)+' · '+f.last_reported_count+' incidents in that hour · '+f.previous_24h_count+' over the 24 hours ending with it.');
+ put('range',b.first_day+' to '+b.last_day+' · '+b.hours+' local hourly bins · '+b.gap_days+'-day reporting gap');
+ put('error',`Average absolute error per hour was ${s.city_mae} incidents with weather and ${b.scores.calendar.city_mae} without it.`);
+ put('share',`The five highest-ranked districts accounted for ${(100*s.top5_incident_share).toFixed(1)}% of reported incidents.`);
+ put('coverage',`Capturing 80% took ${s.districts_for_80pct} districts. Capturing 90% took ${s.districts_for_90pct}.`);
+ put('check',v.length?v.length+' forecasts compared with published reports.':'No saved forecasts have published outcomes yet.');
+ el('history').replaceChildren();
+ for(const item of v.slice(-5).reverse()){
+ const line=document.createElement('p');line.textContent=time(item.target_hour)+' · '+item.expected_incidents+' predicted · '+item.observed+' reported';el('history').append(line)}
+ const ranked=Object.entries(f.districts).sort((a,b)=>b[1]-a[1]);
+ el('rows').replaceChildren();
+ for(const [key,value] of ranked){
+ const row=el('rows').insertRow();row.insertCell().textContent=key;
+ const bar=document.createElement('i');bar.style.width=100*value/(ranked[0][1]||1)+'%';row.insertCell().append(bar);
+ row.insertCell().textContent=value.toFixed(2)}
+ el('content').hidden=false;
+}
+function refresh(){load().catch(e=>{put('status',e.message);el('content').hidden=true})}
+async function loadSF(){
+ try {
+ const d=await get('sf'),f=d.forecast,p=d.prospective;
+ put('calls', (d.stale?'Stale feed · ':'')+time(d.recent_hour)+' · '+d.recent_dispatches+' law enforcement dispatches in one hour. Calls can include non-criminal activity. Latest dispatch seen at '+time(d.latest_dispatch)+'.');
+ put('trial',(d.expired?'Archived · ':'')+time(f.target)+' · One-hour forecast of distinct police incident numbers: '+f.estimates.with_dispatch.toFixed(2)+' with dispatch activity and '+f.estimates.calendar.toFixed(2)+' using calendar patterns alone.');
+ put('scores',p.hours?p.hours+' hours scored. Mean absolute error with dispatches '+p.mean_absolute_error.with_dispatch+', calendar alone '+p.mean_absolute_error.calendar+'.':'Pending · Each hour is evaluated after seven days of reporting time.');
+ el('sf').hidden=false;
+ }catch{el('sf').hidden=true}
+}
+loadSF();setInterval(loadSF,60000);
+refresh();setInterval(refresh,60000);
+</script></html>

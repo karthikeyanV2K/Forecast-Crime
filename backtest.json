@@ -1,0 +1,30 @@
+{
+  "first_day": "2026-10-28",
+  "last_day": "2026-12-08",
+  "gap_days": 9,
+  "hours": 1008,
+  "incidents": 24928,
+  "scores": {
+    "weekday_hour": {
+      "city_mae": 5.435,
+      "district_mae": 0.897,
+      "top5_incident_share": 0.3008,
+      "districts_for_80pct": 16,
+      "districts_for_90pct": 19
+    },
+    "calendar": {
+      "city_mae": 5.11,
+      "district_mae": 0.873,
+      "top5_incident_share": 0.3098,
+      "districts_for_80pct": 16,
+      "districts_for_90pct": 19
+    },
+    "weather": {
+      "city_mae": 4.744,
+      "district_mae": 0.861,
+      "top5_incident_share": 0.3098,
+      "districts_for_80pct": 16,
+      "districts_for_90pct": 19
+    }
+  }
+}
