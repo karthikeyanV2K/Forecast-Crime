@@ -4,7 +4,7 @@ import time_features
 import numpy as np
 import pandas as pd
 from datetime import date, timedelta, datetime
-from collections import defaultdict
+from collections import defaultdict, Counter
 import logging
 
 logging.disable(logging.WARNING)
@@ -133,9 +133,28 @@ def build_series(incidents, key, group_by="area", freq="D"):
         return pd.Series(dtype=float)
     ser = pd.Series(1, index=pd.to_datetime(dts))
     s = ser.resample(freq).size()
-    full = pd.date_range(s.index.min(), s.index.max(), freq=freq)
-    s = s.reindex(full, fill_value=0)
-    return s
+    return s.where(s > 0)  # absent reporting bin is unknown
+
+
+def _recent_observed_series(dts, today, window_days):
+    """Latest consecutive observed days; a silent day is not a certified zero."""
+    first = today - timedelta(days=int(window_days)-1) if window_days else date.min
+    counts = Counter(d.date() for d in dts if first <= d.date() <= today)
+    days = []
+    day = today
+    while day in counts:
+        days.append(day)
+        day -= timedelta(days=1)
+    days.reverse()
+    return pd.Series([counts[d] for d in days], index=pd.DatetimeIndex(days), dtype=float)
+
+
+def _observed_groups(groups, today, window_days, min_total, max_areas):
+    series = {k: _recent_observed_series(v, today, window_days) for k, v in groups.items()}
+    series = {k: s for k, s in series.items() if len(s) and s.sum() >= (min_total or 0)}
+    keys = sorted(series, key=lambda k: (-series[k].sum(), k))
+    return {k: series[k] for k in sorted(keys[:max_areas] if max_areas else keys)}
+
 
 
 def _forecast_timesfm(incidents, horizon_days=7, max_context=512, group_by="area",
@@ -143,34 +162,11 @@ def _forecast_timesfm(incidents, horizon_days=7, max_context=512, group_by="area
     groups, center_avg = _group_rows(incidents, group_by=group_by, filter_type=filter_type)
     if not groups:
         return [], []
-    keys = sorted(groups.keys())
-    if min_total and min_total > 0:
-        keys = [k for k in keys if len(groups[k]) >= min_total]
-    if max_areas and len(keys) > max_areas:
-        keys = sorted(keys, key=lambda k: -len(groups[k]))[:max_areas]
-        keys = sorted(keys)
+    today = origin - timedelta(days=1)
+    series_map = _observed_groups(groups, today, window_days, min_total, max_areas)
+    keys = list(series_map)
     if not keys:
         return [], []
-    today = origin - timedelta(days=1)
-    end_dt = datetime.combine(today, datetime.max.time())
-    start_day = today - timedelta(days=int(window_days)-1) if window_days else None
-    series_map = {}
-    for k in keys:
-        dts = [d for d in groups[k] if d <= end_dt]
-        if start_day is not None:
-            dts = [d for d in dts if d.date() >= start_day]
-        if not dts:
-            series_map[k] = pd.Series(dtype=float)
-            continue
-        first = min(d.date() for d in dts)
-        last = today
-        rng = pd.date_range(first, last, freq="D")
-        counts = np.zeros(len(rng), dtype=float)
-        for d in dts:
-            idx = (d.date() - first).days
-            if 0 <= idx < len(counts):
-                counts[idx] += 1
-        series_map[k] = pd.Series(counts, index=rng)
     horizon = min(max(1, horizon_days), 256)
     ctx = min(max_context or 512, max(len(s) for s in series_map.values()) or 8)
     if ctx < 8:
@@ -181,8 +177,6 @@ def _forecast_timesfm(incidents, horizon_days=7, max_context=512, group_by="area
     inputs = []
     for k in keys:
         arr = series_map[k].values.astype(float)[-mc:]
-        if len(arr) < mc:
-            arr = np.concatenate([np.zeros(mc - len(arr)), arr])
         inputs.append(np.asarray(arr, dtype=np.float32))
     point, quant = m.forecast(horizon=horizon + 1, inputs=inputs)
     future_dates = [origin + timedelta(days=d + 1) for d in range(horizon)]
@@ -217,6 +211,7 @@ def _forecast_timesfm(incidents, horizon_days=7, max_context=512, group_by="area
                 "lat": lat, "lon": lon,
                 "date": future_dates[d].strftime("%Y-%m-%d"),
                 "predicted_count": round(val, 2),
+                "training_observed_days": len(series_map[k]),
                 "low": round(low, 2), "high": round(high, 2),
             })
     return results, future_dates
@@ -240,44 +235,18 @@ def _forecast_baseline(incidents, horizon_days=7, group_by="area", filter_type=N
     groups, center_avg = _group_rows(incidents, group_by=group_by, filter_type=filter_type)
     if not groups:
         return [], []
-    counts = {k: len(v) for k, v in groups.items()}
-    keys = list(groups.keys())
-    if min_total and min_total > 0:
-        keys = [k for k in keys if counts[k] >= min_total]
-    if max_areas and len(keys) > max_areas:
-        keys = sorted(keys, key=lambda k: (-counts[k], k))[:max_areas]
-    keys.sort()
     today = origin - timedelta(days=1)
-    end_dt = datetime.combine(today, datetime.max.time())
-    lookback = int(window_days) if window_days and int(window_days) > 0 else 0
-    # Determine the start of the training range. If a window is set, use it.
-    valid_dts = []
-    for k in keys:
-        for d in groups[k]:
-            if d <= end_dt:
-                valid_dts.append(d)
-    if not valid_dts:
+    series_map = _observed_groups(groups, today, window_days, min_total, max_areas)
+    if not series_map:
         return [], []
-    if lookback > 0:
-        start_day = today - timedelta(days=lookback - 1)
-    else:
-        start_day = min(d.date() for d in valid_dts)
-    n_days = max(1, (today - start_day).days + 1)
     horizon = min(max(1, int(horizon_days)), 365)
     future_dates = [origin + timedelta(days=d + 1) for d in range(horizon)]
 
-    # Precompute day-of-week index arrays for the training range.
-    dow = np.array([(start_day + timedelta(days=i)).weekday() for i in range(n_days)])
-
     results = []
-    for k in keys:
-        dts = [d for d in groups[k] if start_day <= d.date() <= today]
-        arr = np.zeros(n_days, dtype=float)
-        if dts:
-            offsets = np.fromiter(((d.date() - start_day).days for d in dts), dtype=np.int64, count=len(dts))
-            valid = offsets[(offsets >= 0) & (offsets < n_days)]
-            np.add.at(arr, valid, 1.0)
-        overall = float(arr.mean()) if n_days else 0.0
+    for k, series in series_map.items():
+        arr = series.to_numpy()
+        dow = series.index.dayofweek.to_numpy()
+        overall = float(arr.mean())
         wd_means = weekday_rates(arr, dow)
         wd_std = {}
         for w in range(7):
@@ -302,6 +271,7 @@ def _forecast_baseline(incidents, horizon_days=7, group_by="area", filter_type=N
                 "lat": lat, "lon": lon,
                 "date": fd.strftime("%Y-%m-%d"),
                 "predicted_count": round(val, 2),
+                "training_observed_days": len(series_map[k]),
                 "low": round(low, 2), "high": round(high, 2),
             })
     return results, future_dates

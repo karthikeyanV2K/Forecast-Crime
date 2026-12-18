@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
 import axios from "axios";
-import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
-import { API, TABS, TAB_LABEL, fmtNum, shortDate, HotspotMap, Icon, StarCard, BarList, RiskBadge, StatusPill } from "./AppParts";
+
+import { API, TABS, TAB_LABEL, fmtNum, shortDate, Icon, StarCard, BarList, RiskBadge, StatusPill } from "./AppParts";
 import type { Summary, TrendPoint, Pred, Mappt, Report, EngineStatus, Tab } from "./AppParts";
+
+const HotspotMap = lazy(() => import("./HotspotMap"));
+const TrendChart = lazy(() => import("./TrendChart"));
 
 const panel = "glass rounded-2xl p-4 md:p-5";
 const field = "rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100";
@@ -48,6 +51,7 @@ export default function App() {
   const [retrainAreas, setRetrainAreas] = useState(250);
   const [retrainMin, setRetrainMin] = useState(3);
 
+  const [adminToken, setAdminToken] = useState("");
   const [busy, setBusy] = useState<string>("");
   const [msg, setMsg] = useState("");
   const [tab, setTab] = useState<Tab>("overview");
@@ -120,11 +124,13 @@ export default function App() {
     }
   };
 
+  const adminPost = (url: string, body?: unknown) => axios.post(url, body, { headers: { Authorization: `Bearer ${adminToken}` } });
+
   const runForecast = async (days: number = horizon, extra?: { window_days?: number; max_areas?: number; min_total?: number }) => {
     setBusy("forecast");
     setMsg("");
     try {
-      const r = await axios.post(`${API}/forecast`, {
+      const r = await adminPost(`${API}/forecast`, {
         horizon_days: days,
         window_days: extra?.window_days ?? windowDays,
         max_areas: extra?.max_areas ?? maxAreas,
@@ -149,8 +155,6 @@ export default function App() {
       const ok = await loadLatestForecasts();
       if (ok) {
         await loadAlerts();
-      } else {
-        await runForecast(7, { window_days: 365, max_areas: 250, min_total: 0 });
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -176,7 +180,7 @@ export default function App() {
       fd.append("city", city);
       fd.append("incident_type", incidentType);
       fd.append("use_latest", "true");
-      const r = await axios.post(`${API}/news/verify`, fd);
+      const r = await adminPost(`${API}/news/verify`, fd);
       if (r.data.error) { setMsg(r.data.error); return; }
       setVerification(r.data.verification);
       setMsg("Verification complete.");
@@ -191,7 +195,7 @@ export default function App() {
     const fd = new FormData();
     fd.append("file", f);
     try {
-      const r = await axios.post(`${API}/incidents/upload`, fd);
+      const r = await adminPost(`${API}/incidents/upload`, fd);
       if (r.data.error) { setMsg(r.data.error); return; }
       setMsg(`Loaded ${r.data.loaded} incidents.`);
       await Promise.all([loadSummary(), loadTrend(), loadMapIncidents(), loadHealth()]);
@@ -204,7 +208,7 @@ export default function App() {
     setBusy("repair");
     setMsg("");
     try {
-      const r = await axios.post(`${API}/quality/repair`);
+      const r = await adminPost(`${API}/quality/repair`);
       setRepairSummary(r.data);
       setReport(r.data.after);
       setMsg(`Recovery complete: ${fmtNum(r.data.fixed.resolved_total)} mismatches fixed, ${fmtNum(r.data.fixed.remaining_total)} still need manual review.`);
@@ -218,7 +222,7 @@ export default function App() {
     setBusy("retrain");
     setMsg("");
     try {
-      const r = await axios.post(`${API}/model/retrain`, {
+      const r = await adminPost(`${API}/model/retrain`, {
         horizon_days: horizon, window_days: retrainWindow, max_areas: retrainAreas, min_total: retrainMin,
       });
       if (r.data.error) { setMsg(r.data.error); return; }
@@ -236,7 +240,7 @@ export default function App() {
     setBusy(`backfill-${kind}`);
     setMsg("");
     try {
-      const r = await axios.post(`${API}/backfill/start`, {
+      const r = await adminPost(`${API}/backfill/start`, {
         kind,
         rows_per_unit: 5500,
         start_year: 1979,
@@ -298,6 +302,7 @@ export default function App() {
           <div><h1 className="text-2xl font-semibold text-white">Forecast-Crime</h1>
             <p className="text-sm text-slate-400">Incident analytics and forecast evaluation</p></div>
           <div className="flex flex-wrap items-center gap-3 text-sm">
+            <label className="text-slate-400">Admin token <input className={field} type="password" autoComplete="off" value={adminToken} onChange={e => setAdminToken(e.target.value)} placeholder="Required for writes" /></label>
             <span className="text-slate-400">{lastUpdated ? "Updated " + lastUpdated.toLocaleTimeString() : "Waiting for data"}</span>
             <a className={action} href="/hourly">Hourly dashboard</a>
             <a className={action} href="/hourly#world">World atlas</a>
@@ -325,12 +330,7 @@ export default function App() {
             <StarCard label="Quality checks" value={report ? fmtNum(report.mismatch_checks) : "—"} sub={report?.status} />
           </div>
           <section className={panel}><h2 className="text-lg mb-3">Reported incidents over time</h2>
-            <div className="h-64">{trend.length ? <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={trend}><CartesianGrid stroke="#263449" strokeDasharray="3 3" />
-                <XAxis dataKey="date" tick={{ fill: "#94a3b8", fontSize: 11 }} /><YAxis tick={{ fill: "#94a3b8", fontSize: 11 }} />
-                <Tooltip contentStyle={{ background: "#0f172a", border: "1px solid #334155" }} />
-                <Area type="monotone" dataKey="count" stroke="#38bdf8" fill="#38bdf8" fillOpacity={0.18} />
-              </AreaChart></ResponsiveContainer> : <p className="text-slate-400">No trend data available.</p>}</div>
+            <div className="h-64">{trend.length ? <Suspense fallback={<p>Loading chart…</p>}><TrendChart trend={trend} /></Suspense> : <p className="text-slate-400">No trend data available.</p>}</div>
           </section>
           <div className="grid lg:grid-cols-3 gap-4">
             <section className={panel}><h2 className="mb-3">Incident types</h2><BarList rows={typeRows} gradient="bg-sky-400" /></section>
@@ -342,7 +342,7 @@ export default function App() {
           <div className="flex items-center justify-between mb-4 gap-3"><h2 className="text-lg">Reported incidents and area forecasts</h2>
             <label className="text-sm"><input type="checkbox" checked={showIncidents} onChange={(e) => setShowIncidents(e.target.checked)} /> Show reported incidents</label></div>
           <p className="mb-3 text-sm text-slate-400">Forecast markers represent area-level expected counts and relative volume, not personal safety probabilities.</p>
-          <div className="h-[32rem]"><HotspotMap predictions={predictions} incidents={mapIncidents} showIncidents={showIncidents} /></div>
+          <div className="h-[32rem]"><Suspense fallback={<p>Loading map…</p>}><HotspotMap predictions={predictions} incidents={mapIncidents} showIncidents={showIncidents} /></Suspense></div>
         </section>}
         {tab === "forecast" && <>
           <section className={panel}><h2 className="text-lg mb-3">Daily count forecasting</h2>
@@ -415,7 +415,7 @@ export default function App() {
           <section className={panel}><h2 className="text-lg mb-3">Historical backfill</h2>
             <div className="flex flex-wrap gap-2">{["all", "gdelt", "uk_police", "open_crime", "stats"].map((kind) => <button key={kind} className={action} disabled={!!busy} onClick={() => startBackfill(kind)}>{kind}</button>)}
               <button className={action} disabled={!!busy} onClick={async () => {
-                try { await axios.post(API + "/backfill/stop"); await loadStatus(); setMsg("Backfill stop requested."); }
+                try { await adminPost(API + "/backfill/stop"); await loadStatus(); setMsg("Backfill stop requested."); }
                 catch { setMsg("Could not stop backfill."); }
               }}>Stop backfill</button></div>
             <ul className="mt-4 space-y-3">{(engine?.backfills || []).map((b) => <li key={b.id} className="border-b border-slate-800 pb-2">

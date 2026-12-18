@@ -1,7 +1,7 @@
-import os, sys, io, json, time
+import os, sys, io, json, time, secrets
 sys.path.insert(0, os.path.dirname(__file__))
 
-from fastapi import FastAPI, UploadFile, File, Form, Query, Body
+from fastapi import FastAPI, UploadFile, File, Form, Query, Body, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
@@ -23,8 +23,25 @@ from ingest import registry
 
 app = FastAPI(title="Crime Incident Forecast & Verification Engine")
 
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True,
-                   allow_methods=["*"], allow_headers=["*"])
+@app.middleware("http")
+async def protect_mutations(request: Request, call_next):
+    # Fail closed on every unsafe HTTP method, including future API routes.
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        token = os.environ.get("FORECAST_ADMIN_TOKEN", "")
+        if len(token) < 32:
+            return JSONResponse({"detail": "Admin writes are disabled until a server token is configured"}, status_code=503)
+        supplied = request.headers.get("authorization", "")
+        if not secrets.compare_digest(supplied.encode(), ("Bearer " + token).encode()):
+            return JSONResponse({"detail": "Admin authorization required"}, status_code=401,
+                                headers={"WWW-Authenticate": "Bearer"})
+    return await call_next(request)
+
+
+# Same-origin is the default; explicitly configure trusted cross-origin clients.
+origins = [o.strip() for o in os.environ.get("FORECAST_ALLOWED_ORIGINS", "").split(",")
+           if o.strip() and o.strip() != "*"]
+app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=False,
+                   allow_methods=["GET", "POST", "OPTIONS"], allow_headers=["Authorization", "Content-Type"])
 
 
 class ForecastReq(BaseModel):
@@ -82,6 +99,8 @@ def _run_forecast_core(req: ForecastReq, kind: str = "forecast"):
         group_by=req.group_by, filter_type=req.filter_type, min_total=req.min_total,
         model=req.model, use_timesfm=req.use_timesfm,
         window_days=used_window, max_areas=req.max_areas, origin=origin)
+    if not preds:
+        return {"error": "No area has recent contiguous observed daily history; missing days are not zero counts"}
     preds = _add_risk(preds)
     run_id = str(__import__("uuid").uuid4())
     model_name = "timesfm-2.5" if (req.use_timesfm or req.model == "timesfm") else "baseline-recent-weekday"
@@ -306,11 +325,6 @@ def forecasts_latest(limit: int = 5000):
 @app.get("/api/alerts")
 def alerts(threshold: float = 1.0):
     rows, rid = _get_latest_predictions()
-    if not rows:
-        res = _run_forecast_core(ForecastReq(horizon_days=7), kind="forecast")
-        if "error" in res:
-            return {"alerts": []}
-        rows = res["predictions"]
     out = [p for p in rows if (p.get("predicted_count") or 0) >= threshold]
     return {"alerts": out}
 

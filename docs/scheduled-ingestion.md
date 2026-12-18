@@ -12,7 +12,7 @@ cd /path/to/project
 Or via the API:
 
 ```bash
-curl -X POST http://localhost:8000/api/ingest/schedule
+curl -X POST -H "Authorization: Bearer $FORECAST_ADMIN_TOKEN" http://localhost:8000/api/ingest/schedule
 ```
 
 ## Cron example (every 6 hours)

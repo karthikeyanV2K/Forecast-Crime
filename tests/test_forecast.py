@@ -11,13 +11,14 @@ from datetime import datetime, timezone, timedelta
 
 @pytest.fixture(autouse=True)
 def isolated_history(tmp_path, monkeypatch):
+    monkeypatch.setenv("FORECAST_ADMIN_TOKEN", "test-token-" + "a" * 32)
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "test.db"))
     db.init_db()
     yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
     db.insert_incident(dict(area="A", datetime=yesterday.isoformat(), incident_type="theft"))
 
 
-client = TestClient(main.app)
+client = TestClient(main.app, headers={"Authorization": "Bearer test-token-" + "a" * 32})
 
 
 def test_baseline_forecast_fast():
@@ -34,7 +35,7 @@ def test_min_total_filter():
     r_all = client.post("/api/forecast", json={"horizon_days": 1, "group_by": "area", "min_total": 0, "model": "baseline"})
     r_filt = client.post("/api/forecast", json={"horizon_days": 1, "group_by": "area", "min_total": 1000, "model": "baseline"})
     areas_all = {p["area"] for p in r_all.json()["predictions"]}
-    areas_filt = {p["area"] for p in r_filt.json()["predictions"]}
+    areas_filt = {p["area"] for p in r_filt.json().get("predictions", [])}
     assert areas_filt.issubset(areas_all)
     assert len(areas_filt) <= len(areas_all)
 
@@ -92,3 +93,26 @@ def test_timesfm_skips_partial_day(monkeypatch):
                                       origin=datetime(2025, 1, 10).date(),
                                       horizon_days=2, use_timesfm=True)
     assert [p["predicted_count"] for p in preds] == [4, 5]
+
+
+def test_missing_day_is_not_zero_and_stale_area_is_excluded():
+    origin = datetime(2025, 1, 10).date()
+    rows = [dict(area="A", datetime="2025-01-09") for _ in range(4)]
+    rows += [dict(area="A", datetime="2025-01-07") for _ in range(20)]
+    rows += [dict(area="B", datetime="2025-01-08") for _ in range(20)]
+    preds, _ = main.fc.forecast_areas(rows, origin=origin, window_days=30)
+    assert {p["area"] for p in preds} == {"A"}
+    assert all(p["predicted_count"] == 4 and p["training_observed_days"] == 1 for p in preds)
+
+
+def test_mutations_fail_closed(monkeypatch):
+    anonymous = TestClient(main.app)
+    assert anonymous.get("/api/health").status_code == 200
+    assert anonymous.get("/api/alerts").json() == {"alerts": []}
+    assert db.latest_run_id() is None
+    assert anonymous.post("/api/incidents/clear").status_code == 401
+    assert anonymous.post("/api/forecast", json={}, headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert db.count_incidents() == 1
+    monkeypatch.delenv("FORECAST_ADMIN_TOKEN")
+    assert client.post("/api/incidents/clear").status_code == 503
+    assert db.count_incidents() == 1

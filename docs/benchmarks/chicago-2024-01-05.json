@@ -1,0 +1,86 @@
+{
+  "dataset": "chicago",
+  "jurisdiction": "Chicago, USA",
+  "provenance_url": "https://data.cityofchicago.org/d/ijzp-q8t2",
+  "complete_start": "2024-01-01",
+  "complete_end": "2024-05-31",
+  "complete_days": 152,
+  "resolution": 8,
+  "model": "recency_weighted_weekday_poisson_shrinkage",
+  "half_life_days": 365,
+  "baseline_days": 56,
+  "min_recent_cell_incidents": 20,
+  "quality": {
+    "unique_records": 102785,
+    "duplicate_rows": 0
+  },
+  "evaluation": {
+    "requested_folds": 4,
+    "completed_folds": 4,
+    "horizon_days": 7,
+    "folds": [
+      {
+        "origin": "2024-05-04",
+        "eligible_cells": 544,
+        "scored_cell_days": 3808,
+        "all_incidents": 4839,
+        "scored_incidents": 4508,
+        "incident_coverage": 0.9315974374870841,
+        "model_mae": 0.8859368899977155,
+        "baseline_mae": 0.8743200405162084,
+        "model_mean_poisson_deviance": 1.23372927011444,
+        "baseline_mean_poisson_deviance": 1.1971397757981057
+      },
+      {
+        "origin": "2024-05-11",
+        "eligible_cells": 545,
+        "scored_cell_days": 3815,
+        "all_incidents": 4426,
+        "scored_incidents": 4120,
+        "incident_coverage": 0.9308630817894261,
+        "model_mae": 0.9129124975731698,
+        "baseline_mae": 0.9105645010297682,
+        "model_mean_poisson_deviance": 1.3220433770431776,
+        "baseline_mean_poisson_deviance": 1.3046488382107584
+      },
+      {
+        "origin": "2024-05-18",
+        "eligible_cells": 546,
+        "scored_cell_days": 3822,
+        "all_incidents": 5382,
+        "scored_incidents": 5056,
+        "incident_coverage": 0.9394277220364177,
+        "model_mae": 0.9356168644312883,
+        "baseline_mae": 0.9149893473873068,
+        "model_mean_poisson_deviance": 1.2626280199021402,
+        "baseline_mean_poisson_deviance": 1.2219111720324571
+      },
+      {
+        "origin": "2024-05-25",
+        "eligible_cells": 550,
+        "scored_cell_days": 3850,
+        "all_incidents": 5299,
+        "scored_incidents": 4972,
+        "incident_coverage": 0.9382902434421589,
+        "model_mae": 0.9363952169841084,
+        "baseline_mae": 0.9127551020408143,
+        "model_mean_poisson_deviance": 1.303658929794607,
+        "baseline_mean_poisson_deviance": 1.2460367086419866
+      }
+    ],
+    "overall": {
+      "scored_cell_days": 15295,
+      "all_incidents": 19946,
+      "scored_incidents": 18656,
+      "incident_coverage": 0.9353253785220095,
+      "model_mae": 0.9177808497285481,
+      "baseline_mae": 0.903197823751926,
+      "model_mean_poisson_deviance": 1.2805810863544116,
+      "baseline_mean_poisson_deviance": 1.242453704595811
+    }
+  },
+  "snapshot_scope": "published geocoded rows only; historical revised snapshot, not prospective",
+  "published_rows_including_unlocated": 104252,
+  "geocoded_fraction": 0.9859283275141004,
+  "fetched_utc": "2026-12-18T18:28:49.319243+00:00"
+}

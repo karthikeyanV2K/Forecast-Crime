@@ -10,9 +10,9 @@ See docs/scheduled-ingestion.md for ingestion details.
 
 ## Daily count forecasts
 
-The default model estimates reported incident counts by area. It uses the last
-56 complete calendar days (or the available window if shorter) for the daily
-level. It adds each weekday's deviation from the full training mean, scaled
+The default model estimates reported incident counts by area. It uses the latest
+contiguous run of observed days ending yesterday, up to 56 days for the daily
+level. Observed days may still be incomplete. It adds each weekday's deviation from the full training mean, scaled
 by n/(n+26), where n is the number of that weekday in the training window.
 This reduces the influence of noisy weekday estimates. Both constants are
 heuristics. The default window is 365 days ending yesterday UTC. Tomorrow
@@ -51,9 +51,10 @@ python -m pytest tests -q
 * Historical counts reflect later corrections and reporting delays. This
   comparison uses the city's reported dates and does not replay live ingestion.
   Validate each deployment on its own feeds and measure reporting lag.
-* Missing dates within the model window count as zero. Use a window with
-  continuous coverage. A feed outage or newly added area can depress forecasts.
-  Monthly UK Police rows and records marked monthly or annual are excluded.
+* Missing days break the training window instead of counting as zero. Stale
+  areas are withheld. True zero days require a certified coverage ledger (the
+  separate H3 research tool supports certified complete periods). Monthly UK
+  Police rows and records marked monthly or annual are excluded.
 * Area names can collide across jurisdictions. Mixed feeds can include
   non-crime events or duplicate reports. Check source and geography before use.
 * Risk labels rank expected volume relative to that day's busiest series.
@@ -133,20 +134,11 @@ the hour ends, within the rolling 84-day history. Later revisions can
 change scores. Only aggregate counts are requested. Forecasts are stored
 in data/hourly/sf/issued. This worker does not change the Chicago model.
 
-## Automated public dashboard build
+## Manual dashboard build (no CI/CD)
 
-On pushes to main, manual dispatch and a 20-minute UTC schedule, the
-Refresh forecast dashboard workflow builds a static dashboard in the
-forecast-data branch. The runner must have contents write access.
-GitHub Pages can serve the root of that branch after Pages is enabled.
-Schedules can be delayed and GitHub may disable scheduled workflows after
-60 days of repository inactivity. Review Actions alerts for failures.
-
-The build publishes the hourly HTML, city-level and district-level aggregate
-forecasts, evaluation summaries and the issued forecast history. It excludes
-raw input CSVs, the SQLite database and all write endpoints. The forecast
-workers run independently. Failed refreshes retain prior results and flag the
-workflow. GitHub's scheduler does not guarantee every hour will be captured.
+The GitHub Actions publication workflow was removed. Existing forecast-data
+branch history is retained; the separate private hosted Site is not managed
+by this repository workflow. Run exports only when explicitly needed.
 
 To reproduce the static build after running both Python workers once, run
 `python scripts/publish_dashboard.py public` and serve that directory over
@@ -183,9 +175,22 @@ The standalone dashboard at /hourly adds three views. Use #world, #areas or
   All time filters use local wall time. The CSV contains the filtered rows.
 
 Run `python backend/headlines.py` and `python backend/regions.py` before the
-static export alongside the two hourly scripts. The workflow calls these
-automatically and preserves the first monthly estimate via regions.json.
+static export alongside the two hourly scripts. These manual commands preserve
+the first monthly estimate via regions.json.
 The first monthly fetch makes up to 36 area/month requests. In later runs
 it reuses complete months. The hosted public dashboard also attempts RSS
 refresh on demand with a ten-minute cache. If a source fails it can show
 earlier data with its collection time.
+
+## Admin protection and frontend
+
+Set `FORECAST_ADMIN_TOKEN` in the backend process environment to a randomly
+generated secret of at least 32 characters. Unconfigured writes return 503;
+incorrect or missing bearer tokens return 401 when configured. Use HTTPS. Enter
+the token in the React dashboard admin field to authorize writes; it is kept in
+page memory only. Read-only routes remain open; restrict service access when
+handling private incident information. Same-origin clients work by default;
+set `FORECAST_ALLOWED_ORIGINS` only for explicitly trusted cross-origin clients.
+Install frontend dependencies with `npm ci` and build with `npm run build`.
+
+See [historical research](docs/micro-history.md) for archive evaluation.

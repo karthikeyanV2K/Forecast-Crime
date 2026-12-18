@@ -3,8 +3,9 @@
 This is an **offline evaluation tool**, not a live service, deployment, or claim
 of worldwide incident availability. It can consume one official local incident
 series from any jurisdiction using a normalized CSV, or a supported existing
-official city connector's stored incidents. It does not download history or
-change the existing hourly/daily models, jobs, forecasts, or databases.
+official city connector's stored incidents. The separate manual archive command
+below collects bounded historical windows. Neither research command changes
+live forecasts, jobs or databases.
 
 H3 resolution 8 has an average hexagon edge length of about 461 m and an average
 area of about 0.74 km²; cells vary. It is not a 461 m diameter.
@@ -99,6 +100,35 @@ Historical records are reports, not ground truth of all criminal activity:
 under-reporting, policy/recording changes and location masking can bias results.
 These estimates are research outputs, not individual risk predictions or
 recommendations for enforcement or safety decisions.
+
+## Official archive collection and evaluation
+
+Run the bounded public Socrata archive collector manually, for a historical
+window ending at least 31 days ago. It reconciles downloaded geocoded daily
+counts against provider-side counts before and after pagination, checks for
+missing days and duplicate IDs, and reports the fraction of published records
+with coordinates. This validates the published geocoded snapshot, not all
+incidents. No raw coordinates or individual records are published.
+
+```sh
+python -m backend.archive_benchmark chicago --start 2024-01-01 --end 2024-05-31 --output chicago-eval.json
+```
+
+Other adapter IDs: `newyork` (historic NYPD complaints), `sanfrancisco`
+(DataSF incident report rows). Their different reporting units must not be
+pooled; inspect metadata and validate each separately. Additional jurisdictions
+can use the normalized CSV interface with documented provenance. Chicago's
+official dataset starts in 2001, NYPD historic complaints in 2006 and DataSF's
+current series in 2018. UK Police street-level data is monthly and therefore
+not valid daily ground truth. Worldwide archive availability remains unverified.
+
+- [Chicago Crimes 2001–present](https://data.cityofchicago.org/d/ijzp-q8t2)
+- [NYPD historic complaints](https://data.cityofnewyork.us/d/qgea-i56i)
+- [DataSF incident reports 2018–present](https://data.sf.gov/d/wg3w-h783)
+- [UK Police open data](https://data.police.uk/data/) (monthly, excluded)
+
+Historical research results are not prospective proof; live model deployment
+requires separate validation.
 
 ## Next phases
 
