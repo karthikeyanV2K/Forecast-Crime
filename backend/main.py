@@ -1,0 +1,461 @@
+import os, sys, io, json, time
+sys.path.insert(0, os.path.dirname(__file__))
+
+from fastapi import FastAPI, UploadFile, File, Form, Query, Body
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
+import pandas as pd
+from datetime import date
+
+import db
+import data_store as ds
+import scheduler
+import forecaster as fc
+import news as nw
+import taxonomy
+import rarity
+import time_features
+import quality
+import backfill as bf
+from ingest import registry
+
+app = FastAPI(title="Crime Incident Forecast & Verification Engine")
+
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True,
+                   allow_methods=["*"], allow_headers=["*"])
+
+
+class ForecastReq(BaseModel):
+    horizon_days: int = 7
+    max_context: int = 512
+    group_by: str = "area"  # area | area_type
+    filter_type: str = None
+    min_total: int = 0  # skip areas with fewer than this many incidents
+    model: str = "baseline"  # baseline | timesfm
+    use_timesfm: bool = False
+    window_days: int = 365  # use the most recent N days of history (0 = all history)
+    max_areas: int = 250  # top N areas by volume
+
+
+class BackfillReq(BaseModel):
+    kind: str = "all"  # all | gdelt | uk_police | open_crime | stats
+    rows_per_unit: int = 4000
+    start_year: int = 1979
+    end_year: int = 2026
+    include_old: bool = True
+    max_units: int = None
+    start_month: str = "2010-12"
+    end_month: str = None
+    limit_per_month: int = 600
+    unodc_report_limit: int = 2000
+    unodc_pages: int = 1
+    eurostat_limit: int = 30000
+    cities: str = None
+    limit_per_city: int = 30000
+    since: str = "2025-01-01"
+
+
+def _add_risk(preds):
+    # Risk is relative to the busiest areas on the same day, so every day keeps
+    # a meaningful high/medium/low spread.
+    day_max = {}
+    for p in preds:
+        d = p.get("date")
+        day_max[d] = max(day_max.get(d, 0.0), p.get("predicted_count", 0.0))
+    for p in preds:
+        mx = day_max.get(p.get("date"), 0.0) or 1.0
+        r = p.get("predicted_count", 0.0) / (mx + 1e-9)
+        p["risk"] = "high" if r > 0.66 else ("medium" if r > 0.33 else "low")
+    return preds
+
+
+def _run_forecast_core(req: ForecastReq, kind: str = "forecast"):
+    rows = db.forecast_source_rows(window_days=req.window_days, end_date=date.today().isoformat())
+    used_window = req.window_days
+    if not rows:
+        # fallback for older datasets that fall outside the recent window
+        rows = db.forecast_source_rows(window_days=0)
+        used_window = 0
+    if not rows:
+        return {"error": "no incidents loaded"}
+    preds, future_dates = fc.forecast_areas(
+        rows, horizon_days=req.horizon_days, max_context=req.max_context,
+        group_by=req.group_by, filter_type=req.filter_type, min_total=req.min_total,
+        model=req.model, use_timesfm=req.use_timesfm,
+        window_days=used_window, max_areas=req.max_areas)
+    preds = _add_risk(preds)
+    run_id = str(__import__("uuid").uuid4())
+    model_name = "timesfm-2.5" if (req.use_timesfm or req.model == "timesfm") else "baseline-weekday"
+    try:
+        db.insert_forecast(run_id, model_name, preds)
+        db.insert_model_run(run_id, model_name, len(rows), len({p["area"] for p in preds}),
+                            used_window, req.horizon_days,
+                            {"kind": kind, "max_areas": req.max_areas, "min_total": req.min_total,
+                             "group_by": req.group_by, "predictions": len(preds)})
+    except Exception:
+        pass
+    return {
+        "predictions": preds,
+        "future_dates": [d.strftime("%Y-%m-%d") for d in future_dates],
+        "run_id": run_id,
+        "model": model_name,
+        "rows_trained": len(rows),
+        "areas": len({p["area"] for p in preds}),
+        "window_days": used_window,
+    }
+
+
+def _get_latest_predictions():
+    rows, rid = db.latest_forecast_rows(limit=5000)
+    return rows, rid
+
+
+@app.get("/api/health")
+def health():
+    cov = db.data_coverage()
+    return {"status": "ok", "incidents": cov["total"], "statistics": cov["statistics"]}
+
+
+@app.get("/api/incidents")
+def get_incidents(limit: int = Query(500), offset: int = 0, area: str = None,
+                  category: str = None, source: str = None, event_type: str = None,
+                  rarity: str = None):
+    rows = db.all_incidents(limit=limit, offset=offset)
+    if area:
+        rows = [r for r in rows if r.get("area") == area]
+    if category:
+        rows = [r for r in rows if r.get("crime_category") == category]
+    if source:
+        rows = [r for r in rows if r.get("source") == source]
+    if event_type:
+        rows = [r for r in rows if r.get("event_type") == event_type]
+    if rarity:
+        rows = [r for r in rows if r.get("rarity_tier") == rarity]
+    return {"incidents": rows, "total": db.count_incidents()}
+
+
+@app.post("/api/incidents/upload")
+async def upload_csv(file: UploadFile = File(...)):
+    from ingest.csv_connector import CsvConnector
+    content = await file.read()
+    res = CsvConnector().run(content=content)
+    try:
+        rarity.apply_rarity_to_db("area")
+    except Exception:
+        pass
+    ds._sync_cache()
+    return {"loaded": res["inserted"], "job_id": res["job_id"]}
+
+
+@app.post("/api/incidents/clear")
+def clear_incidents():
+    db.clear_incidents()
+    ds.INCIDENTS = []
+    return {"cleared": True}
+
+
+@app.post("/api/incidents/add")
+def add_incident(body: dict = Body(...)):
+    from ingest.base import make_incident
+    if "crime_category" not in body:
+        inc = make_incident(
+            source=body.get("source", "manual"),
+            datetime=body.get("datetime"),
+            lat=body.get("lat"),
+            lon=body.get("lon"),
+            area=body.get("area"),
+            country=body.get("country"),
+            admin1=body.get("admin1"),
+            admin2=body.get("admin2"),
+            region=body.get("region"),
+            incident_type=body.get("incident_type", "unknown"),
+            deaths=body.get("deaths", 0),
+            injured=body.get("injured", 0),
+            severity=body.get("severity"),
+            datetime_end=body.get("datetime_end"),
+            occurrence_dates=body.get("occurrence_dates"),
+            text=body.get("description", ""),
+            raw=body,
+        )
+    else:
+        inc = body
+    db.insert_incident(inc)
+    try:
+        rarity.apply_rarity_to_db("area")
+    except Exception:
+        pass
+    ds._sync_cache()
+    return {"id": inc["id"]}
+
+
+@app.post("/api/ingest/schedule")
+def run_scheduled():
+    scheduler._run_once()
+    return {"status": "ok", "sources": [s[0] for s in scheduler.FREE_SOURCES]}
+
+
+@app.get("/api/connectors")
+def list_connectors():
+    return {"connectors": list(registry.REGISTRY.keys())}
+
+
+@app.post("/api/ingest/{connector}")
+def ingest(connector: str, body: dict = Body(default={})):
+    c = registry.get(connector)
+    res = c.run(**(body or {}))
+    try:
+        rarity.apply_rarity_to_db("area")
+    except Exception:
+        pass
+    ds._sync_cache()
+    return res
+
+
+@app.get("/api/jobs")
+def jobs(limit: int = 50):
+    return {"jobs": db.get_jobs(limit=limit)}
+
+
+@app.get("/api/sources")
+def sources():
+    return {"sources": db.get_sources()}
+
+
+@app.get("/api/statistics")
+def statistics(source: str = None, limit: int = 1000):
+    return {"statistics": db.get_statistics(source=source, limit=limit)}
+
+
+@app.get("/api/taxonomy")
+def taxonomy_endpoint():
+    return {
+        "iccs": [{"code": c, "label": l} for c, l in taxonomy.ICCS_LEVEL1],
+        "event_types": taxonomy.EVENT_TYPES,
+        "causes": taxonomy.CAUSE_PRIMARY,
+        "context_tags": taxonomy.CONTEXT_TAGS,
+        "motives": taxonomy.MOTIVES,
+        "severity": [{"code": s, "label": taxonomy.SEVERITY_LABEL[s], "score": taxonomy.SEVERITY_SCORE[s]} for s in taxonomy.SEVERITY_LEVELS],
+        "rarity_tiers": taxonomy.RARITY_TIERS,
+    }
+
+
+@app.post("/api/rarity/recompute")
+def recompute_rarity(baseline: str = "area"):
+    n = rarity.apply_rarity_to_db(baseline)
+    ds._sync_cache()
+    return {"updated": n, "baseline": baseline}
+
+
+_summary_cache = {"ts": 0.0, "data": None}
+
+
+@app.get("/api/analytics/summary")
+def analytics_summary():
+    now = time.time()
+    if _summary_cache["data"] is not None and now - _summary_cache["ts"] < 20:
+        return _summary_cache["data"]
+    data = db.summary_aggregates()
+    data["generated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    _summary_cache["ts"] = now
+    _summary_cache["data"] = data
+    return data
+
+
+@app.get("/api/analytics/trends")
+def trends(area: str = None, freq: str = "M", start: str = None, end: str = None):
+    return {"series": db.trend_series(freq=freq, area=area, start=start, end=end)}
+
+
+@app.post("/api/forecast")
+def run_forecast(req: ForecastReq):
+    res = _run_forecast_core(req, kind="forecast")
+    if "error" in res:
+        return res
+    return res
+
+
+@app.post("/api/model/retrain")
+def retrain_model(req: ForecastReq = Body(default_factory=ForecastReq)):
+    res = _run_forecast_core(req, kind="retrain")
+    if "error" in res:
+        return res
+    return {
+        "status": "retrained",
+        "run_id": res["run_id"],
+        "model": res["model"],
+        "rows_trained": res["rows_trained"],
+        "areas": res["areas"],
+        "window_days": res["window_days"],
+        "horizon_days": req.horizon_days,
+        "predictions": len(res["predictions"]),
+        "future_dates": res["future_dates"],
+    }
+
+
+@app.get("/api/forecasts")
+def get_forecasts(run_id: str = None, limit: int = 2000):
+    return {"forecasts": db.get_forecasts(run_id=run_id, limit=limit), "latest_run": db.latest_run_id()}
+
+
+@app.get("/api/forecasts/latest")
+def forecasts_latest(limit: int = 5000):
+    rows, rid = db.latest_forecast_rows(limit=limit)
+    dates = sorted({r["date"] for r in rows})
+    return {"predictions": rows, "future_dates": dates, "run_id": rid, "info": db.latest_run_info()}
+
+
+@app.get("/api/alerts")
+def alerts(threshold: float = 1.0):
+    rows, rid = _get_latest_predictions()
+    if not rows:
+        res = _run_forecast_core(ForecastReq(horizon_days=7), kind="forecast")
+        if "error" in res:
+            return {"alerts": []}
+        rows = res["predictions"]
+    out = [p for p in rows if (p.get("predicted_count") or 0) >= threshold]
+    return {"alerts": out}
+
+
+@app.post("/api/alerts/generate")
+def generate_alerts(threshold: float = 1.0):
+    rows, rid = _get_latest_predictions()
+    if not rows:
+        res = _run_forecast_core(ForecastReq(horizon_days=7), kind="forecast")
+        if "error" in res:
+            return {"error": "no incidents"}
+        rows = res["predictions"]
+    out = []
+    for p in rows:
+        if (p.get("predicted_count") or 0) >= threshold:
+            out.append({"area": p["area"], "date": p["date"], "level": p.get("risk", "medium"),
+                        "message": f"Predicted {p['predicted_count']} incidents in {p['area']} on {p['date']}"})
+    if out:
+        db.insert_alerts([{**a, "forecast_id": rid} for a in out])
+    return {"generated": len(out), "alerts": out}
+
+
+@app.post("/api/news/verify")
+def verify(city: str = Form(""), incident_type: str = Form(""), use_latest: bool = Form(True)):
+    rows, rid = _get_latest_predictions()
+    if not rows:
+        res = _run_forecast_core(ForecastReq(horizon_days=7), kind="forecast")
+        if "error" in res:
+            return {"error": "no incidents"}
+        rows = res["predictions"]
+    res = nw.verify_predictions(rows, city=city, incident_type=incident_type)
+    for k, v in res.items():
+        db.insert_news_verification(v["area"], v["query"], v["article_count"], v["verified"], v["articles"])
+    return {"verification": res}
+
+
+@app.get("/api/news/latest")
+def latest_news(city: str = "", limit: int = 10):
+    q = f"crime {city}".strip()
+    arts = nw.fetch_news(q, limit=limit)
+    return {"query": q, "articles": arts}
+
+
+@app.get("/api/news/verifications")
+def news_verifications(limit: int = 100):
+    return {"verifications": db.get_news_verifications(limit=limit)}
+
+
+# ---------------- live map data ----------------
+
+@app.get("/api/map/incidents")
+def map_incidents(limit: int = 400, days: int = None, source: str = None):
+    rows = db.map_incidents(limit=limit, days=days, source=source)
+    return {"incidents": rows, "count": len(rows)}
+
+
+# ---------------- data quality / recovery / engine status ----------------
+
+_report_cache = {"ts": 0.0, "data": None}
+
+
+@app.get("/api/quality/report")
+def quality_report(force: bool = False):
+    now = time.time()
+    if not force and _report_cache["data"] is not None and now - _report_cache["ts"] < 20:
+        return _report_cache["data"]
+    data = quality.run_checks()
+    _report_cache["ts"] = now
+    _report_cache["data"] = data
+    return data
+
+
+@app.post("/api/quality/repair")
+def quality_repair():
+    res = quality.repair()
+    ds._sync_cache()
+    _summary_cache["ts"] = 0
+    _report_cache["ts"] = 0
+    db._coverage_cache["ts"] = 0
+    return res
+
+
+@app.get("/api/quality/status")
+def quality_status():
+    data = quality.engine_status()
+    data["backfills"] = bf.get_status()
+    data["live"] = bf.live_status()
+    return data
+
+
+# ---------------- historical backfill ----------------
+
+@app.post("/api/backfill/start")
+def backfill_start(req: BackfillReq = Body(default_factory=BackfillReq)):
+    opts = req.model_dump()
+    kind = opts.pop("kind", "all")
+    res = bf.start(kind, **opts)
+    return res
+
+
+@app.post("/api/backfill/stop")
+def backfill_stop(kind: str = Query(None)):
+    return bf.stop(kind)
+
+
+@app.get("/api/backfill/status")
+def backfill_status():
+    return {"backfills": bf.get_status(), "live": bf.live_status()}
+
+
+@app.get("/api/export/csv")
+def export_csv():
+    import csv, io
+    rows = db.all_incidents()
+    buf = io.StringIO()
+    cols = ["id", "datetime", "lat", "lon", "area", "incident_type", "crime_category", "cause_primary", "severity", "rarity_tier", "source"]
+    w = csv.DictWriter(buf, fieldnames=cols)
+    w.writeheader()
+    for r in rows:
+        w.writerow({c: r.get(c, "") for c in cols})
+    from fastapi.responses import Response
+    return Response(content=buf.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": "attachment; filename=incidents.csv"})
+
+
+@app.get("/api/export/json")
+def export_json():
+    return {"incidents": db.all_incidents()}
+
+
+# serve frontend build if present
+FRONTEND_DIST = os.path.join(os.path.dirname(os.path.dirname(__file__)), "frontend", "dist")
+if os.path.exists(FRONTEND_DIST):
+    app.mount("/assets", StaticFiles(directory=os.path.join(FRONTEND_DIST, "assets")), name="assets")
+
+    @app.get("/")
+    def index():
+        return FileResponse(os.path.join(FRONTEND_DIST, "index.html"))
+
+    @app.get("/{full_path:path}")
+    def spa(full_path: str):
+        f = os.path.join(FRONTEND_DIST, full_path)
+        if os.path.exists(f) and os.path.isfile(f):
+            return FileResponse(f)
+        return FileResponse(os.path.join(FRONTEND_DIST, "index.html"))
