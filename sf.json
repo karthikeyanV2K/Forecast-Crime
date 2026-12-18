@@ -1,10 +1,10 @@
 {
   "city": "San Francisco",
   "timezone": "America/Los_Angeles",
-  "fetched_at": "2026-12-18T05:15:21.964454",
-  "latest_dispatch": "2026-12-18T04:49:53",
-  "recent_hour": "2026-12-18T03:00:00",
-  "recent_dispatches": 20,
+  "fetched_at": "2026-12-18T05:47:03.849983",
+  "latest_dispatch": "2026-12-18T05:27:14",
+  "recent_hour": "2026-12-18T04:00:00",
+  "recent_dispatches": 32,
   "forecast": {
     "target": "2026-12-18T06:00:00",
     "issued": "2026-12-18T05:05:21.150494",
