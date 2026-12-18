@@ -1,0 +1,2 @@
+# Optional offline H3 evaluation; does not change live service dependencies.
+h3>=4.1,<5
