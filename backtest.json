@@ -1,28 +1,28 @@
 {
-  "first_day": "2026-10-28",
-  "last_day": "2026-12-08",
-  "gap_days": 9,
+  "first_day": "2026-10-29",
+  "last_day": "2026-12-09",
+  "gap_days": 8,
   "hours": 1008,
-  "incidents": 24928,
+  "incidents": 24785,
   "scores": {
     "weekday_hour": {
-      "city_mae": 5.435,
-      "district_mae": 0.897,
-      "top5_incident_share": 0.3008,
+      "city_mae": 5.463,
+      "district_mae": 0.896,
+      "top5_incident_share": 0.301,
       "districts_for_80pct": 16,
       "districts_for_90pct": 19
     },
     "calendar": {
-      "city_mae": 5.11,
-      "district_mae": 0.873,
-      "top5_incident_share": 0.3098,
+      "city_mae": 5.104,
+      "district_mae": 0.872,
+      "top5_incident_share": 0.3106,
       "districts_for_80pct": 16,
       "districts_for_90pct": 19
     },
     "weather": {
-      "city_mae": 4.744,
-      "district_mae": 0.861,
-      "top5_incident_share": 0.3098,
+      "city_mae": 4.726,
+      "district_mae": 0.859,
+      "top5_incident_share": 0.3106,
       "districts_for_80pct": 16,
       "districts_for_90pct": 19
     }
