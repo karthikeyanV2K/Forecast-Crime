@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+*.egg-info/
+
+# Data and large artifacts
+data/
+*.db
+*.sqlite
+*.sqlite3
+incidents.csv
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/dist-ssr/
+frontend/*.local
+
+# Logs
+*.log
+/tmp/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
+
+# Smoke artifacts
+*.pyc
