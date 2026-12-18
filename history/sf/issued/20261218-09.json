@@ -1,0 +1,11 @@
+{
+  "target": "2026-12-18T09:00:00",
+  "issued": "2026-12-18T08:09:04.861186",
+  "estimates": {
+    "calendar": 8.716,
+    "with_dispatch": 8.654
+  },
+  "input_hour": "2026-12-18T06:00:00",
+  "input_dispatches": 39,
+  "latest_dispatch": "2026-12-18T07:51:43"
+}
