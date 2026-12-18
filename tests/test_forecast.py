@@ -2,15 +2,20 @@ import sys, os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
 
 import db
-import data_store as ds
 from fastapi.testclient import TestClient
 import main
 
-# ensure data loaded
-try:
-    ds.load()
-except Exception:
-    pass
+import pytest
+from datetime import datetime, timezone, timedelta
+
+
+@pytest.fixture(autouse=True)
+def isolated_history(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "test.db"))
+    db.init_db()
+    yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
+    db.insert_incident(dict(area="A", datetime=yesterday.isoformat(), incident_type="theft"))
+
 
 client = TestClient(main.app)
 
@@ -40,8 +45,50 @@ def test_timesfm_optional_flag_accepted():
     assert r.status_code == 200
 
 
-if __name__ == "__main__":
-    test_baseline_forecast_fast()
-    test_min_total_filter()
-    test_timesfm_optional_flag_accepted()
-    print("all forecast tests passed")
+def test_window_before_ranking_and_dates():
+    origin = datetime(2025, 1, 10).date()
+    rows = [dict(area="A", datetime="2025-01-09T18:00:00", lat=1, lon=2)]
+    for day in ["2025-01-02", "2025-01-10", "2025-01-11"]:
+        rows.extend(dict(area="B", datetime=day) for _ in range(3))
+    preds, dates = main.fc.forecast_areas(rows, origin=origin, window_days=7, max_areas=1)
+    assert len(preds) == 7
+    assert dates[0] == origin + timedelta(days=1)
+    assert {p["area"] for p in preds} == {"A"}
+    assert main.fc.forecast_areas(rows, origin=origin, window_days=7, min_total=2)[0] == []
+
+
+def test_daily_source_boundaries():
+    for stamp, source in [("2020-01-01", "test"), ("2020-01-02T23:59:59", "test"),
+                          ("2020-01-02", "uk_police"), ("2020-01-03", "test")]:
+        db.insert_incident(dict(area="X", datetime=stamp, source=source))
+    rows = db.forecast_source_rows(1, "2020-01-02")
+    assert [r["datetime"] for r in rows] == ["2020-01-02T23:59:59"]
+
+
+def test_stale_history():
+    db.clear_incidents()
+    db.insert_incident(dict(area="X", datetime="2001-01-01"))
+    assert "error" in client.post("/api/forecast", json={}).json()
+
+
+def test_recent_level():
+    origin = datetime(2025, 1, 10).date()
+    rows = [dict(area="X", datetime=(origin - timedelta(days=i)).isoformat())
+            for i in range(1, 113) for _ in range(3 if i <= 56 else 1)]
+    preds, _ = main.fc.forecast_areas(rows, origin=origin, window_days=112)
+    assert [p["predicted_count"] for p in preds] == [3.0] * 7
+
+
+def test_timesfm_skips_partial_day(monkeypatch):
+    import numpy as np
+
+    class FakeModel:
+        def forecast(self, horizon, inputs):
+            assert horizon == 3
+            return np.array([[99, 4, 5]]), np.zeros((1, 3, 10))
+
+    monkeypatch.setattr(main.fc, "ensure_compiled", lambda *_: (FakeModel(), 32, 128))
+    preds, _ = main.fc.forecast_areas([dict(area="X", datetime="2025-01-09")],
+                                      origin=datetime(2025, 1, 10).date(),
+                                      horizon_days=2, use_timesfm=True)
+    assert [p["predicted_count"] for p in preds] == [4, 5]

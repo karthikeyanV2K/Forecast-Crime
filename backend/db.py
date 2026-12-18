@@ -489,13 +489,14 @@ def forecast_source_rows(window_days=365, end_date=None):
     conn = get_conn()
     where = ["area IS NOT NULL", "area != ''", "datetime IS NOT NULL", "datetime != ''"]
     params = []
+    end = datetime.fromisoformat(str(end_date)).date() if end_date else datetime.now(timezone.utc).date()
+    where.extend(["datetime < ?", "COALESCE(source, '') != 'uk_police'",
+                  "COALESCE(datetime_precision, '') NOT IN ('month','year','month_only','year_only')",
+                  "length(datetime) >= 10"])
+    params.append((end + timedelta(days=1)).isoformat())
     if window_days and int(window_days) > 0:
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=int(window_days))).strftime("%Y-%m-%d")
         where.append("datetime >= ?")
-        params.append(cutoff)
-    if end_date:
-        where.append("datetime <= ?")
-        params.append(str(end_date) + " 23:59:59")
+        params.append((end - timedelta(days=int(window_days)-1)).isoformat())
     q = (
         "SELECT area, incident_type, datetime, lat, lon FROM incidents "
         f"WHERE {' AND '.join(where)}"
