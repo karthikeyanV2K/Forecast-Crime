@@ -59,8 +59,9 @@ python -m pytest tests -q
 * Risk labels rank expected volume relative to that day's busiest series.
   They do not estimate individual danger. The low and high bounds are
   heuristic and have no verified coverage.
-* The checked-in frontend/src/App.tsx ends inside a tile URL. The dashboard
-  needs its missing source restored before building. The optional TimesFM
+* The React dashboard was reconstructed from the recoverable source prefix;
+  its missing original tail could not be recovered byte-for-byte. See
+  [frontend recovery notes](docs/frontend-recovery.md). The optional TimesFM
   path has a simulated alignment test only.
 
 ## Chicago one-hour dashboard

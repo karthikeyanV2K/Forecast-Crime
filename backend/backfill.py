@@ -215,3 +215,285 @@ def _run_uk_police(kind="uk_police", start_month="2010-12", end_month=None,
         db.finish_job(job_id, "error", {"error": str(e), "rows_added": rows_added})
         raise
 
+
+# ----------------------------- open city crime data -----------------------------
+
+def _run_open_crime(kind="open_crime", cities=None, limit_per_city=30000, since="2025-01-01"):
+    """Street-level crime records from open city portals outside the UK."""
+    from ingest.open_crime import CITY_SOURCES, fetch_city, normalize_row
+    started = datetime.now(timezone.utc).isoformat()
+    if isinstance(cities, str):
+        keys = [c.strip() for c in cities.split(",")]
+    else:
+        keys = list(cities or [])
+    keys = [k for k in keys if k in CITY_SOURCES] or list(CITY_SOURCES)
+    total = len(keys)
+    total_rows = 0
+    _update(kind, source="open_crime", status="running", done_units=0, total_units=total,
+            rows_added=0, cursor=None,
+            message=f"Open city crime data: {total} cities since {since}",
+            started_at=started, details={"cities": keys, "limit_per_city": limit_per_city, "since": since})
+    job_id = db.add_job("backfill:open_crime", details={"cities": keys, "since": since})
+    try:
+        for i, key in enumerate(keys):
+            if _stop.get(kind):
+                _update(kind, source="open_crime", status="stopped", done_units=i, total_units=total,
+                        rows_added=total_rows, message="Stopped by user", started_at=started)
+                db.finish_job(job_id, "stopped", {"rows_added": total_rows, "cities_done": i})
+                return
+            cfg = CITY_SOURCES[key]
+            n, note = 0, ""
+            try:
+                raws = fetch_city(key, since=since, limit=int(limit_per_city))
+                incs = [x for x in (normalize_row(key, r) for r in raws) if x]
+                if incs:
+                    n = db.insert_incidents_bulk(incs)
+                db.upsert_source(cfg["source"], "open_crime",
+                                 {"city": key, "since": since, "limit": limit_per_city}, "ok")
+                note = f" ({len(raws)} fetched, {len(incs)} valid)"
+            except Exception as e:
+                note = f" (error: {str(e)[:90]})"
+                try:
+                    db.upsert_source(cfg["source"], "open_crime", {"city": key}, f"error: {e}")
+                except Exception:
+                    pass
+            total_rows += n
+            _update(kind, source="open_crime", status="running", done_units=i + 1, total_units=total,
+                    rows_added=total_rows, cursor=key,
+                    message=f"{cfg['label']}: +{n} rows{note}", started_at=started,
+                    details={"cities": keys, "limit_per_city": limit_per_city, "since": since})
+        try:
+            import rarity
+            rarity.apply_rarity_to_db("area")
+        except Exception:
+            pass
+        _update(kind, source="open_crime", status="done", done_units=total, total_units=total,
+                rows_added=total_rows, cursor=None,
+                message=f"Open city crime data done: {total_rows} rows from {total} cities",
+                started_at=started)
+        db.finish_job(job_id, "done", {"rows_added": total_rows, "cities_done": total})
+    except Exception as e:
+        _update(kind, source="open_crime", status="error", done_units=0, total_units=total,
+                rows_added=total_rows, message=f"Open city crime backfill error: {e}", started_at=started)
+        db.finish_job(job_id, "error", {"error": str(e), "rows_added": total_rows})
+        raise
+
+
+# ----------------------------- statistics -----------------------------
+
+def _run_stats(kind="stats", unodc_report_limit=2000, unodc_pages=1, eurostat_limit=30000):
+    started = datetime.now(timezone.utc).isoformat()
+    _update(kind, source="statistics", status="running", done_units=0, total_units=0,
+            rows_added=0, cursor=None, message="Starting UNODC + Eurostat statistics backfill",
+            started_at=started)
+    job_id = db.add_job("backfill:stats")
+    rows_added = 0
+    try:
+        # dedupe old aggregate rows first
+        conn = db.get_conn()
+        try:
+            conn.execute(
+                "DELETE FROM statistics WHERE rowid NOT IN (SELECT MAX(rowid) FROM statistics "
+                "GROUP BY source, region, country, admin1, period, metric)"
+            )
+            conn.commit()
+        except Exception:
+            pass
+        conn.close()
+
+        # UNODC: all reports
+        try:
+            u = registry.get("unodc")
+            reports = u.list_reports()
+        except Exception:
+            reports = [{"id": "hom-victim"}]
+        if not reports:
+            reports = [{"id": "hom-victim"}]
+        total_units = len(reports) + 1
+        _update(kind, source="statistics", status="running", done_units=0, total_units=total_units,
+                rows_added=0, cursor="unodc", message=f"UNODC: {len(reports)} reports",
+                started_at=started)
+        for i, rep in enumerate(reports):
+            if _stop.get(kind):
+                _update(kind, status="stopped", message="Stopped by user")
+                db.finish_job(job_id, "stopped", {"rows_added": rows_added})
+                return
+            rid = rep.get("id") if isinstance(rep, dict) else str(rep)
+            if not rid:
+                continue
+            src = f"unodc:{rid}"
+            batch_rows = []
+            offset = 0
+            for page in range(int(unodc_pages)):
+                try:
+                    batch, meta = u.fetch(report=rid, limit=int(unodc_report_limit), offset=offset)
+                except Exception:
+                    break
+                if not batch:
+                    break
+                for r in batch:
+                    if not isinstance(r, dict):
+                        continue
+                    period = r.get("year") or r.get("Year") or r.get("period")
+                    metric = r.get("indicator") or r.get("category") or r.get("Indicator") or rid
+                    value = numeric_value(r)
+                    if value is None:
+                        # UNODC suppresses small counts (<5) and leaves value empty
+                        continue
+                    batch_rows.append({
+                        "source": src,
+                        "region": r.get("region") or r.get("Region"),
+                        "country": r.get("country") or r.get("Country"),
+                        "admin1": r.get("subregion"),
+                        "period": str(period) if period is not None else None,
+                        "metric": f"{metric}" + (f" | {r.get('category')}" if r.get("category") else ""),
+                        "value": value,
+                        "unit": r.get("unitofmeasurement"),
+                        "raw": r,
+                    })
+                offset += len(batch)
+                if len(batch) < int(unodc_report_limit):
+                    break
+            if batch_rows:
+                rows_added += db.insert_statistics_bulk(batch_rows)
+            try:
+                db.upsert_source(src, "unodc", {"report": rid}, "ok")
+            except Exception:
+                pass
+            _update(kind, source="statistics", status="running", done_units=i + 1, total_units=total_units,
+                    rows_added=rows_added, cursor=rid,
+                    message=f"UNODC {rid}: total {rows_added} statistics rows", started_at=started)
+
+        # Eurostat full dataset
+        if not _stop.get(kind):
+            try:
+                e = registry.get("eurostat")
+                text = e.fetch(dataset="crim_off_cat")
+                lines = text.splitlines()
+                if lines:
+                    header = lines[0].split("\t")
+                    dim_names = [d.strip() for d in header[0].split(",")]
+                    periods = [h.strip() for h in header[1:]]
+                    erows = []
+                    for line in lines[1:]:
+                        if not line.strip():
+                            continue
+                        cells = line.split("\t")
+                        if len(cells) < 2:
+                            continue
+                        dims = [d.strip() for d in cells[0].split(",")]
+                        rec = dict(zip(dim_names, dims))
+                        for j, val in enumerate(cells[1:]):
+                            if j >= len(periods):
+                                break
+                            val = val.strip()
+                            if val in ("", ":", "NA", None):
+                                continue
+                            try:
+                                fval = float(val)
+                            except Exception:
+                                continue
+                            erows.append({
+                                "source": "eurostat:crim_off_cat",
+                                "region": rec.get("geo") or rec.get("GEO"),
+                                "country": rec.get("geo") or rec.get("GEO"),
+                                "admin1": None,
+                                "period": periods[j],
+                                "metric": rec.get("iccs") or rec.get("ICCS") or "crim_off_cat",
+                                "value": fval,
+                                "unit": rec.get("unit"),
+                                "raw": rec,
+                            })
+                            if len(erows) >= int(eurostat_limit):
+                                break
+                        if len(erows) >= int(eurostat_limit):
+                            break
+                    if erows:
+                        rows_added += db.insert_statistics_bulk(erows)
+                    db.upsert_source("eurostat:crim_off_cat", "eurostat", {"dataset": "crim_off_cat"}, "ok")
+            except Exception as e:
+                pass
+            _update(kind, source="statistics", status="running", done_units=total_units, total_units=total_units,
+                    rows_added=rows_added, cursor="eurostat", message="Eurostat done", started_at=started)
+        _update(kind, source="statistics", status="done", done_units=total_units, total_units=total_units,
+                rows_added=rows_added, cursor=None,
+                message=f"Statistics backfill done: {rows_added} rows", started_at=started)
+        db.finish_job(job_id, "done", {"rows_added": rows_added})
+    except Exception as e:
+        _update(kind, source="statistics", status="error", rows_added=rows_added,
+                message=f"Statistics backfill error: {e}", started_at=started)
+        db.finish_job(job_id, "error", {"error": str(e), "rows_added": rows_added})
+        raise
+
+
+def _pick(opts, keys):
+    return {k: v for k, v in opts.items() if k in keys and v is not None}
+
+
+def _run_kind(kind, opts):
+    if kind == "gdelt":
+        _run_gdelt(**_pick(opts, ("rows_per_unit", "start_year", "end_year", "include_old", "max_units")))
+    elif kind == "uk_police":
+        _run_uk_police(**_pick(opts, ("start_month", "end_month", "lat", "lon", "limit_per_month")))
+    elif kind == "open_crime":
+        _run_open_crime(**_pick(opts, ("cities", "limit_per_city", "since")))
+    elif kind == "stats":
+        _run_stats(**_pick(opts, ("unodc_report_limit", "unodc_pages", "eurostat_limit")))
+    elif kind == "all":
+        _run_stats("stats", **_pick(opts, ("unodc_report_limit", "unodc_pages", "eurostat_limit")))
+        _run_uk_police("uk_police", **_pick(opts, ("start_month", "end_month", "lat", "lon", "limit_per_month")))
+        _run_open_crime("open_crime", **_pick(opts, ("cities", "limit_per_city", "since")))
+        _run_gdelt("gdelt", **_pick(opts, ("rows_per_unit", "start_year", "end_year", "include_old", "max_units")))
+    else:
+        raise ValueError(f"unknown backfill kind: {kind}")
+
+
+def start(kind="all", **opts):
+    global _worker
+    with _lock:
+        if _worker is not None and _worker.is_alive():
+            return {"started": False, "error": "A backfill is already running", "live": live_status()}
+        # Also detect a backfill run by the command line worker (DB state).
+        try:
+            for st in db.get_backfills():
+                if st.get("status") == "running" and st.get("updated_at"):
+                    age = (datetime.now(timezone.utc) - datetime.fromisoformat(st["updated_at"])).total_seconds()
+                    if age < 120:
+                        return {"started": False, "error": f"Backfill '{st['id']}' is already running", "live": live_status()}
+        except Exception:
+            pass
+        _stop.pop(kind, None)
+        for k in (["gdelt", "uk_police", "open_crime", "stats"] if kind == "all" else [kind]):
+            _stop.pop(k, None)
+
+        def target():
+            try:
+                _run_kind(kind, opts)
+            except Exception:
+                traceback.print_exc()
+
+        _worker = threading.Thread(target=target, name=f"backfill-{kind}", daemon=True)
+        _worker.start()
+        return {"started": True, "kind": kind}
+
+
+def stop(kind=None):
+    if kind:
+        _stop[kind] = True
+    else:
+        for k in ("gdelt", "uk_police", "open_crime", "stats", "all"):
+            _stop[k] = True
+    return {"stopping": True, "kinds": list(_stop.keys())}
+
+
+def get_status():
+    rows = db.get_backfills()
+    by_id = {r["id"]: r for r in rows}
+    for k, v in live_status().items():
+        base = by_id.get(k, {})
+        merged = {**base, **v}
+        if merged.get("status") == "running" and base.get("status") not in ("done", "error"):
+            merged["status"] = "running"
+        by_id[k] = merged
+    out = sorted(by_id.values(), key=lambda r: str(r.get("updated_at") or ""), reverse=True)
+    return out
