@@ -58,14 +58,11 @@ def main() -> int:
 
     status = hatchet.runs.get_status(run_id)
     print(f"Run ID: {run_id}")
+    print(f"Status: {status}")
     print(f"Result: {result.model_dump()}")
 
-    if status != "COMPLETED":
-        print(f"FAIL: expected status COMPLETED, got {status}")
-        return 1
-    if result != expected:
-        print(f"FAIL: expected {expected.model_dump()}, got {result.model_dump()}")
-        return 1
+    assert status == "COMPLETED", f"expected status COMPLETED, got {status}"
+    assert result == expected, f"expected {expected.model_dump()}, got {result.model_dump()}"
 
     print("PASS: Hatchet Cloud run COMPLETED with exact expected output")
     return 0

@@ -30,3 +30,6 @@ frontend/*.local
 
 # Smoke artifacts
 *.pyc
+
+# Local env
+.env

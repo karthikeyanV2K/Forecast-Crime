@@ -19,4 +19,5 @@ def build_worker(workflows=None):
 if __name__ == "__main__":
     if not os.environ.get("HATCHET_CLIENT_TOKEN"):
         raise SystemExit("HATCHET_CLIENT_TOKEN is not set")
-    build_worker().start()
+    worker = build_worker()
+    worker.start()
