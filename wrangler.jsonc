@@ -4,6 +4,11 @@
   "compatibility_date": "2026-12-16",
   "workers_dev": true,
   "observability": { "enabled": true },
+  "d1_databases": [{
+    "binding": "FORECAST_DB",
+    "database_name": "forecast-crime",
+    "database_id": "87ea8845-1926-4c12-ac1e-9cb14d1c05d5"
+  }],
   "build": {
     "command": "npm --prefix frontend ci && npm --prefix frontend run build"
   },
