@@ -275,7 +275,7 @@ def _run_open_crime(kind="open_crime", cities=None, limit_per_city=30000, since=
     except Exception as e:
         _update(kind, source="open_crime", status="error", done_units=0, total_units=total,
                 rows_added=total_rows, message=f"Open city crime backfill error: {e}", started_at=started)
-        db.finish_job(job_id, "error", {"error": str(e), "rows_added": rows_added})
+        db.finish_job(job_id, "error", {"error": str(e), "rows_added": total_rows})
         raise
 
 
