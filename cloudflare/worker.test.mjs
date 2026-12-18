@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createWorker } from "./worker.mjs";
+
+const SITE = "https://forecast-crime.mr-v2k.workers.dev";
+const env = { ASSETS: { fetch: () => new Response("frontend") } };
+
+test("serves frontend assets and SPA navigation without calling Render", async () => {
+  const worker = createWorker(() => { throw new Error("unexpected backend request"); });
+  for (const path of ["/", "/assets/index.js", "/dashboard"]) {
+    const res = await worker.fetch(new Request(SITE + path), env);
+    assert.equal(await res.text(), "frontend");
+  }
+});
+
+test("proxies dashboard, map and API routes to the fixed Render origin", async () => {
+  for (const path of ["/api/health?x=1", "/api/export/csv", "/hourly", "/world.svg"]) {
+    const worker = createWorker(async (target, init) => {
+      assert.equal(target.href, "https://forecast-crime.onrender.com" + path);
+      assert.equal(init.method, "GET");
+      assert.equal(init.headers.has("authorization"), false);
+      assert.equal(init.headers.has("cookie"), false);
+      assert.equal(init.redirect, "manual");
+      return new Response("backend", { headers: { "set-cookie": "private=1" } });
+    });
+    const res = await worker.fetch(new Request(SITE + path, { headers: { cookie: "example=1" } }), env);
+    assert.equal(await res.text(), "backend");
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.equal(res.headers.has("set-cookie"), false);
+  }
+});
+
+test("preserves caller authorization and request body, but never grants access itself", async () => {
+  const worker = createWorker(async (target, init) => {
+    assert.equal(target.pathname, "/api/forecast");
+    assert.equal(init.method, "POST");
+    assert.equal(init.headers.get("authorization"), "Bearer test-only-token");
+    assert.equal(init.headers.get("content-type"), "application/json");
+    assert.equal(await new Response(init.body).text(), '{"horizon_days":7}');
+    return Response.json({ detail: "Admin authorization required" }, { status: 401 });
+  });
+  const response = await worker.fetch(new Request(SITE + "/api/forecast", {
+    method: "POST", headers: { authorization: "Bearer test-only-token", "content-type": "application/json" },
+    body: '{"horizon_days":7}',
+  }), env);
+  assert.equal(response.status, 401);
+});
+
+test("rewrites internal redirects and rejects external redirects", async () => {
+  const internal = createWorker(async () => new Response(null, { status: 307,
+    headers: { location: "https://forecast-crime.onrender.com/api/health" } }));
+  assert.equal((await internal.fetch(new Request(SITE + "/api/health/"), env)).headers.get("location"), "/api/health");
+  const external = createWorker(async () => new Response(null, { status: 307,
+    headers: { location: "https://example.com/api/health" } }));
+  assert.equal((await external.fetch(new Request(SITE + "/api/health"), env)).status, 502);
+});
+
+test("returns a controlled error when Render is unavailable", async () => {
+  const worker = createWorker(async () => { throw new Error("unavailable"); });
+  const response = await worker.fetch(new Request(SITE + "/api/health"), env);
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { error: "Forecast backend temporarily unavailable" });
+});
