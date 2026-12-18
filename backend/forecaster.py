@@ -139,7 +139,7 @@ def build_series(incidents, key, group_by="area", freq="D"):
 
 
 def _forecast_timesfm(incidents, horizon_days=7, max_context=512, group_by="area",
-                      filter_type=None, min_total=0, window_days=0, max_areas=250):
+                      filter_type=None, min_total=0, window_days=0, max_areas=250, origin=None):
     groups, center_avg = _group_rows(incidents, group_by=group_by, filter_type=filter_type)
     if not groups:
         return [], []
@@ -151,9 +151,9 @@ def _forecast_timesfm(incidents, horizon_days=7, max_context=512, group_by="area
         keys = sorted(keys)
     if not keys:
         return [], []
-    today = date.today()
+    today = origin - timedelta(days=1)
     end_dt = datetime.combine(today, datetime.max.time())
-    start_day = today - timedelta(days=int(window_days)) if window_days else None
+    start_day = today - timedelta(days=int(window_days)-1) if window_days else None
     series_map = {}
     for k in keys:
         dts = [d for d in groups[k] if d <= end_dt]
@@ -175,17 +175,17 @@ def _forecast_timesfm(incidents, horizon_days=7, max_context=512, group_by="area
     ctx = min(max_context or 512, max(len(s) for s in series_map.values()) or 8)
     if ctx < 8:
         ctx = 8
-    m, mc, mh = ensure_compiled(ctx, horizon)
-    if horizon > mh:
-        horizon = mh
+    m, mc, mh = ensure_compiled(ctx, horizon + 1)
+    if horizon >= mh:
+        horizon = mh - 1
     inputs = []
     for k in keys:
         arr = series_map[k].values.astype(float)[-mc:]
         if len(arr) < mc:
             arr = np.concatenate([np.zeros(mc - len(arr)), arr])
         inputs.append(np.asarray(arr, dtype=np.float32))
-    point, quant = m.forecast(horizon=horizon, inputs=inputs)
-    future_dates = [today + timedelta(days=d + 1) for d in range(horizon)]
+    point, quant = m.forecast(horizon=horizon + 1, inputs=inputs)
+    future_dates = [origin + timedelta(days=d + 1) for d in range(horizon)]
     results = []
     for idx, k in enumerate(keys):
         preds = point[idx].tolist() if hasattr(point[idx], "tolist") else list(point[idx])
@@ -198,20 +198,20 @@ def _forecast_timesfm(incidents, horizon_days=7, max_context=512, group_by="area
             itype = parts[1]
         lat, lon = center_avg.get(k, (None, None))
         for d in range(horizon):
-            val = max(0.0, float(preds[d]))
+            val = max(0.0, float(preds[d + 1]))
             try:
                 if q.ndim == 3:
-                    low = float(q[d, 1]) if q.shape[-1] > 1 else val
-                    high = float(q[d, 9]) if q.shape[-1] > 9 else val
+                    low = float(q[d + 1, 1]) if q.shape[-1] > 1 else val
+                    high = float(q[d + 1, 9]) if q.shape[-1] > 9 else val
                 elif q.ndim == 2:
-                    low = float(q[d, 1]) if q.shape[1] > 1 else val
-                    high = float(q[d, -1]) if q.shape[1] > 1 else val
+                    low = float(q[d + 1, 1]) if q.shape[1] > 1 else val
+                    high = float(q[d + 1, -1]) if q.shape[1] > 1 else val
                 else:
                     low = high = val
             except Exception:
                 low = high = val
-            low = max(0.0, low)
-            high = max(low, high)
+            low = max(0.0, min(val, low))
+            high = max(val, high)
             results.append({
                 "series": k, "area": area_name, "incident_type": itype,
                 "lat": lat, "lon": lon,
@@ -222,8 +222,21 @@ def _forecast_timesfm(incidents, horizon_days=7, max_context=512, group_by="area
     return results, future_dates
 
 
+def weekday_rates(arr, dow):
+    """Combine the recent daily level with a regularized weekly pattern."""
+    recent = float(arr[-56:].mean())
+    overall = float(arr.mean())
+    rates = {}
+    for w in range(7):
+        vals = arr[dow == w]
+        weight = len(vals) / (len(vals) + 26)
+        effect = float(vals.mean()) - overall if len(vals) else 0.0
+        rates[w] = max(0.0, recent + weight * effect)
+    return rates
+
+
 def _forecast_baseline(incidents, horizon_days=7, group_by="area", filter_type=None,
-                       min_total=0, window_days=DEFAULT_WINDOW_DAYS, max_areas=DEFAULT_MAX_AREAS):
+                       min_total=0, window_days=DEFAULT_WINDOW_DAYS, max_areas=DEFAULT_MAX_AREAS, origin=None):
     groups, center_avg = _group_rows(incidents, group_by=group_by, filter_type=filter_type)
     if not groups:
         return [], []
@@ -234,7 +247,7 @@ def _forecast_baseline(incidents, horizon_days=7, group_by="area", filter_type=N
     if max_areas and len(keys) > max_areas:
         keys = sorted(keys, key=lambda k: (-counts[k], k))[:max_areas]
     keys.sort()
-    today = date.today()
+    today = origin - timedelta(days=1)
     end_dt = datetime.combine(today, datetime.max.time())
     lookback = int(window_days) if window_days and int(window_days) > 0 else 0
     # Determine the start of the training range. If a window is set, use it.
@@ -251,7 +264,7 @@ def _forecast_baseline(incidents, horizon_days=7, group_by="area", filter_type=N
         start_day = min(d.date() for d in valid_dts)
     n_days = max(1, (today - start_day).days + 1)
     horizon = min(max(1, int(horizon_days)), 365)
-    future_dates = [today + timedelta(days=d + 1) for d in range(horizon)]
+    future_dates = [origin + timedelta(days=d + 1) for d in range(horizon)]
 
     # Precompute day-of-week index arrays for the training range.
     dow = np.array([(start_day + timedelta(days=i)).weekday() for i in range(n_days)])
@@ -265,11 +278,10 @@ def _forecast_baseline(incidents, horizon_days=7, group_by="area", filter_type=N
             valid = offsets[(offsets >= 0) & (offsets < n_days)]
             np.add.at(arr, valid, 1.0)
         overall = float(arr.mean()) if n_days else 0.0
-        wd_means = {}
+        wd_means = weekday_rates(arr, dow)
         wd_std = {}
         for w in range(7):
             vals = arr[dow == w]
-            wd_means[w] = float(vals.mean()) if len(vals) else overall
             wd_std[w] = float(vals.std()) if len(vals) > 1 else max(1.0, float(np.sqrt(max(overall, 1.0))))
         itype = None
         area_name = k
@@ -297,11 +309,27 @@ def _forecast_baseline(incidents, horizon_days=7, group_by="area", filter_type=N
 
 def forecast_areas(incidents, horizon_days=7, max_context=512, group_by="area",
                    filter_type=None, min_total=0, model="baseline", use_timesfm=False,
-                   window_days=DEFAULT_WINDOW_DAYS, max_areas=DEFAULT_MAX_AREAS):
+                   window_days=DEFAULT_WINDOW_DAYS, max_areas=DEFAULT_MAX_AREAS, origin=None):
+    origin = origin or datetime.now(timezone_utc()).date()
+    start = origin - timedelta(days=window_days) if window_days else date.min
+
+    def eligible(rows):
+        for row in rows:
+            if row.get("source") == "uk_police" or row.get("datetime_precision") in (
+                    "month", "year", "month_only", "year_only"):
+                continue
+            try:
+                day = date.fromisoformat(str(row.get("datetime"))[:10])
+            except ValueError:
+                continue
+            if start <= day < origin:
+                yield row
+
+    incidents = eligible(incidents)
     if use_timesfm or model == "timesfm":
         return _forecast_timesfm(incidents, horizon_days=horizon_days, max_context=max_context,
                                  group_by=group_by, filter_type=filter_type, min_total=min_total,
-                                 window_days=window_days, max_areas=max_areas)
+                                 window_days=window_days, max_areas=max_areas, origin=origin)
     return _forecast_baseline(incidents, horizon_days=horizon_days, group_by=group_by,
                               filter_type=filter_type, min_total=min_total,
-                              window_days=window_days, max_areas=max_areas)
+                              window_days=window_days, max_areas=max_areas, origin=origin)

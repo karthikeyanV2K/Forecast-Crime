@@ -7,7 +7,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 import pandas as pd
-from datetime import date
+from datetime import datetime, timezone, timedelta
 
 import db
 import data_store as ds
@@ -72,22 +72,19 @@ def _add_risk(preds):
 
 
 def _run_forecast_core(req: ForecastReq, kind: str = "forecast"):
-    rows = db.forecast_source_rows(window_days=req.window_days, end_date=date.today().isoformat())
+    origin = datetime.now(timezone.utc).date()
     used_window = req.window_days
+    rows = db.forecast_source_rows(window_days=used_window, end_date=origin - timedelta(days=1))
     if not rows:
-        # fallback for older datasets that fall outside the recent window
-        rows = db.forecast_source_rows(window_days=0)
-        used_window = 0
-    if not rows:
-        return {"error": "no incidents loaded"}
+        return {"error": "No daily incidents in the requested history window"}
     preds, future_dates = fc.forecast_areas(
         rows, horizon_days=req.horizon_days, max_context=req.max_context,
         group_by=req.group_by, filter_type=req.filter_type, min_total=req.min_total,
         model=req.model, use_timesfm=req.use_timesfm,
-        window_days=used_window, max_areas=req.max_areas)
+        window_days=used_window, max_areas=req.max_areas, origin=origin)
     preds = _add_risk(preds)
     run_id = str(__import__("uuid").uuid4())
-    model_name = "timesfm-2.5" if (req.use_timesfm or req.model == "timesfm") else "baseline-weekday"
+    model_name = "timesfm-2.5" if (req.use_timesfm or req.model == "timesfm") else "baseline-recent-weekday"
     try:
         db.insert_forecast(run_id, model_name, preds)
         db.insert_model_run(run_id, model_name, len(rows), len({p["area"] for p in preds}),
@@ -442,6 +439,34 @@ def export_csv():
 @app.get("/api/export/json")
 def export_json():
     return {"incidents": db.all_incidents()}
+
+
+@app.get("/hourly")
+def hourly_dashboard():
+    return FileResponse(os.path.join(os.path.dirname(__file__), "hourly.html"))
+
+
+@app.get("/api/hourly/{view}")
+def hourly_results(view: str):
+    from hourly import ROOT
+    if view == "sf":
+        path = ROOT / "sf" / "latest.json"
+        if not path.exists():
+            return JSONResponse({"error": "DataSF unavailable"}, status_code=503)
+        data = json.loads(path.read_text())
+        now = pd.Timestamp.now(data["timezone"]).tz_localize(None)
+        data["stale"] = now - pd.Timestamp(data["latest_dispatch"]) > pd.Timedelta(minutes=45)
+        data["expired"] = now >= pd.Timestamp(data["forecast"]["target"])
+        return data
+    if view not in ("latest", "verified", "backtest"):
+        return JSONResponse({"error": "Unknown hourly view"}, status_code=404)
+    path = ROOT / (view + ".json")
+    if not path.exists():
+        return JSONResponse({"error": "Run python backend/hourly.py first"}, status_code=503)
+    data = json.loads(path.read_text())
+    if view == "latest":
+        data["expired"] = pd.Timestamp.now("America/Chicago").tz_localize(None) >= pd.Timestamp(data["target_hour"])
+    return data
 
 
 # serve frontend build if present
