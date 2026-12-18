@@ -156,4 +156,140 @@ function HotspotMap({ predictions, incidents, showIncidents }: {
       .slice(0, 25);
   }, [valid, focusDate]);
   const fitPoints = useMemo<[number, number][]>(() => {
-  
+    const pts = hotspots.map((p) => [Number(p.lat), Number(p.lon)] as [number, number]);
+    if (pts.length) return pts;
+    return incidents.slice(0, 60).map((i) => [Number(i.lat), Number(i.lon)] as [number, number]);
+  }, [hotspots, incidents]);
+
+  return (
+    <div className="relative h-full w-full">
+      <MapContainer center={[20, 0]} zoom={2} minZoom={2} style={{ height: "100%", width: "100%" }}
+        className="rounded-xl" worldCopyJump>
+        <TileLayer
+          url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
+          attribution="Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ"
+          maxZoom={16}
+        />
+        <TileLayer
+          url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}"
+          maxZoom={16}
+        />
+        <FitBounds points={fitPoints} />
+
+        {showIncidents && incidents.map((inc) => (
+          <CircleMarker key={inc.id} center={[Number(inc.lat), Number(inc.lon)]} radius={4}
+            pathOptions={{ color: sevColor(inc.severity), fillColor: sevColor(inc.severity), fillOpacity: 0.72, weight: 1 }}>
+            <Popup>
+              <div className="min-w-[190px]">
+                <div className="font-semibold text-sky-300 text-[13px]">{inc.area}</div>
+                <div className="mt-0.5 text-slate-300">{inc.incident_type || "incident"}</div>
+                <div className="text-slate-400">{shortDate(inc.datetime)}</div>
+                <div className="text-slate-400">Source: {inc.source || "—"}{inc.severity ? ` · ${inc.severity}` : ""}</div>
+                <div className="mt-1 text-[10px] text-slate-500">Pinpoint: {Number(inc.lat).toFixed(4)}, {Number(inc.lon).toFixed(4)}</div>
+              </div>
+            </Popup>
+          </CircleMarker>
+        ))}
+
+        {hotspots.map((p) => (
+          <Marker key={`${p.area}-${p.date}`} position={[Number(p.lat), Number(p.lon)]}
+            icon={PULSE_ICONS[p.risk] || PULSE_ICONS.low}>
+            <Popup>
+              <div className="min-w-[190px]">
+                <div className="font-semibold text-sky-300 text-[13px]">{p.area}</div>
+                <div className="mt-1 flex items-center gap-2">
+                  <span className="inline-block h-2 w-2 rounded-full" style={{ background: riskColor(p.risk) }} />
+                  <span className="uppercase text-[10px] tracking-widest text-slate-400">{p.risk} risk</span>
+                </div>
+                <div className="mt-1 text-slate-200">Predicted <b>{p.predicted_count}</b> on {p.date}</div>
+                <div className="text-slate-400">Range {p.low} – {p.high}</div>
+                <div className="mt-1 text-[10px] text-slate-500">Pinpoint: {Number(p.lat).toFixed(4)}, {Number(p.lon).toFixed(4)}</div>
+              </div>
+            </Popup>
+          </Marker>
+        ))}
+      </MapContainer>
+
+      <div className="pointer-events-none absolute bottom-3 left-3 z-[500] glass-soft rounded-lg px-3 py-2 flex flex-wrap items-center gap-3 text-[11px] text-slate-300">
+        <span className="flex items-center gap-1.5"><span className="inline-block h-2 w-2 rounded-full bg-rose-400" /> High risk</span>
+        <span className="flex items-center gap-1.5"><span className="inline-block h-2 w-2 rounded-full bg-amber-400" /> Medium</span>
+        <span className="flex items-center gap-1.5"><span className="inline-block h-2 w-2 rounded-full bg-emerald-400" /> Low</span>
+        <span className="flex items-center gap-1.5"><span className="inline-block h-2 w-2 rounded-full bg-sky-400" /> Recent incident</span>
+      </div>
+      {hotspots.length === 0 && incidents.length === 0 && (
+        <div className="absolute inset-0 z-[450] flex items-center justify-center pointer-events-none">
+          <div className="glass rounded-xl px-4 py-2 text-xs text-slate-300">Waiting for geolocated data…</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Icon({ name, className = "h-4 w-4" }: { name: string; className?: string }) {
+  const common = {
+    fill: "none", stroke: "currentColor", strokeWidth: 1.8,
+    strokeLinecap: "round" as const, strokeLinejoin: "round" as const,
+    viewBox: "0 0 24 24", className,
+  };
+  switch (name) {
+    case "overview":
+      return (
+        <svg {...common}>
+          <rect x="3" y="3" width="7" height="7" rx="1.5" />
+          <rect x="14" y="3" width="7" height="7" rx="1.5" />
+          <rect x="3" y="14" width="7" height="7" rx="1.5" />
+          <rect x="14" y="14" width="7" height="7" rx="1.5" />
+        </svg>
+      );
+    case "map":
+      return (
+        <svg {...common}>
+          <path d="M12 21s-7-6.2-7-11a7 7 0 1 1 14 0c0 4.8-7 11-7 11z" />
+          <circle cx="12" cy="10" r="2.5" />
+        </svg>
+      );
+    case "forecast":
+      return (
+        <svg {...common}>
+          <path d="M3 17l5-6 4 3 6-8" />
+          <path d="M15 6h4v4" />
+        </svg>
+      );
+    case "alerts":
+      return (
+        <svg {...common}>
+          <path d="M6 8a6 6 0 1 1 12 0c0 7 3 7 3 9H3c0-2 3-2 3-9z" />
+          <path d="M10 21h4" />
+        </svg>
+      );
+    case "news":
+      return (
+        <svg {...common}>
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <path d="M7 9h10M7 13h10M7 17h6" />
+        </svg>
+      );
+    case "engine":
+      return (
+        <svg {...common}>
+          <path d="M3 12h4l2-6 4 12 2-6h6" />
+        </svg>
+      );
+    default:
+      return (
+        <svg {...common}>
+          <path d="M12 16V4" />
+          <path d="M7 9l5-5 5 5" />
+          <path d="M4 20h16" />
+        </svg>
+      );
+  }
+}
+
+function StatCard({ label, value, sub, tone = "text-white" }: {
+  label: string; value: string; sub?: string; tone?: string;
+}) {
+  return (
+    <div className="glass card-glow rise-in rounded-2xl p-4 transition-all duration-300">
+      <div className="text-[10px] uppercase tracking-[0.18em] text-slate-400">{label}</div>
+      <div clas
