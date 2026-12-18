@@ -41,10 +41,12 @@ jobs:
             data/hourly/*.csv
             data/hourly/sf/history.json
           key: hourly-v1-${{ env.day }}
-      - name: Update both cities independently
+      - name: Refresh independent feeds
         run: |
           python backend/sf_live.py || touch sf.failed
           python backend/hourly.py || touch chicago.failed
+          python backend/regions.py || touch regions.failed
+          python backend/headlines.py || touch news.failed
           python scripts/publish_dashboard.py public
       - name: Publish aggregates only
         working-directory: public
@@ -57,4 +59,4 @@ jobs:
             git push origin HEAD:refs/heads/forecast-data
           fi
       - name: Flag any failed feed after preserving other results
-        run: test ! -f sf.failed && test ! -f chicago.failed
+        run: test ! -f sf.failed && test ! -f chicago.failed && test ! -f regions.failed && test ! -f news.failed
