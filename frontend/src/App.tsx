@@ -156,19 +156,4 @@ function HotspotMap({ predictions, incidents, showIncidents }: {
       .slice(0, 25);
   }, [valid, focusDate]);
   const fitPoints = useMemo<[number, number][]>(() => {
-    const pts = hotspots.map((p) => [Number(p.lat), Number(p.lon)] as [number, number]);
-    if (pts.length) return pts;
-    return incidents.slice(0, 60).map((i) => [Number(i.lat), Number(i.lon)] as [number, number]);
-  }, [hotspots, incidents]);
-
-  return (
-    <div className="relative h-full w-full">
-      <MapContainer center={[20, 0]} zoom={2} minZoom={2} style={{ height: "100%", width: "100%" }}
-        className="rounded-xl" worldCopyJump>
-        <TileLayer
-          url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
-          attribution="Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ"
-          maxZoom={16}
-        />
-        <TileLayer
-          url="https://server.arc
+  
