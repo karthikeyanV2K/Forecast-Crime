@@ -1,67 +1,276 @@
 <!doctype html>
-<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Chicago · Hourly incident forecasts</title>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Incident Atlas · Forecasts and world news</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#101e28;color:#f5f3ee;font:16px/1.5 system-ui}main{max-width:1050px;margin:auto;padding:4vw}header,section{border-bottom:1px solid #38505b;padding:20px 0}small,p{color:#b7c8d1}h1,h2,p{margin:6px 0}h1{font-size:clamp(26px,4vw,46px);letter-spacing:-.04em}h2{font-size:19px}strong{font-size:46px;font-weight:500;color:#77e1c2}b{color:#ffcf85}article{display:grid;grid-template-columns:1fr 1fr;gap:32px}table{width:100%;text-align:right;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{padding:6px 0;border-bottom:1px solid #253b49}td:first-child,th:first-child{text-align:left}i{display:block;background:#77e1c2;height:7px;border-radius:4px}td:nth-child(2){width:48%}a{color:#77e1c2} @media(max-width:650px){article{grid-template-columns:1fr}td:nth-child(2){width:35%}}
+:root{color-scheme:dark;--bg:#08131d;--panel:#0f202d;--rule:#243b4b;--accent:#69e0c5;--muted:#a4b9c9;--amber:#ffc782}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:#edf5fa;font:16px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main,header{margin:auto;width:min(94%,1420px)}
+header,.flex,nav,.controls{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header{padding:22px 0;border-bottom:1px solid var(--rule);justify-content:space-between}
+.brand{display:flex;align-items:center;gap:12px;font-size:21px;letter-spacing:-.6px;font-weight:700}
+svg{color:var(--accent)}
+button,select,input{font:inherit;font-size:14px;color:inherit;border:1px solid #355065;border-radius:8px;padding:9px 13px;background:#102331;cursor:pointer;max-width:100%}
+input{cursor:text;min-width:0}
+button:hover,button[aria-pressed=true],select:hover{border-color:var(--accent);color:var(--accent)}
+button[aria-pressed=true]{background:#113932}
+nav{gap:5px}nav button{border-color:transparent;background:none;font-weight:600}
+small,.label{font-size:13px;color:var(--muted)}
+.label{font:600 12px/1.5 ui-monospace,monospace;text-transform:uppercase;letter-spacing:1.2px;color:var(--accent)}
+h1,h2,h3,p{margin:0}h1{font:500 clamp(29px,3vw,44px)/1.2 system-ui;letter-spacing:-1.5px}
+h2{font-size:19px;letter-spacing:-.4px}p{color:var(--muted);font-size:14px;margin:7px 0}
+.intro{margin:30px 0 20px;justify-content:space-between}
+.grid{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(320px,1fr);gap:20px;align-items:start}
+.panel{border:1px solid var(--rule);background:var(--panel);border-radius:15px;overflow:hidden;padding:22px;min-width:0}
+.stack{display:grid;gap:18px;min-width:0}
+.between{justify-content:space-between}
+.map{position:relative;aspect-ratio:900/370;margin:18px -12px;background:url(./world.svg) center/contain no-repeat,radial-gradient(ellipse,#153143,transparent 70%)}
+.pin{position:absolute;transform:translate(-50%,-50%);padding:0;border:1px solid #83f2d1;background:#103a3a;box-shadow:0 0 0 5px #61f6db16;border-radius:40px;width:32px;height:32px;font-weight:650}
+.pin:hover,.pin[aria-pressed=true]{background:var(--accent);color:var(--bg)}
+.controls{gap:9px;margin:14px 0}.controls>*{flex:1}
+.big{font-size:46px;line-height:1.25;letter-spacing:-2px;font-weight:500}
+.stat{padding:16px 0;border-bottom:1px solid var(--rule)}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+.story{display:block;padding:16px 0;border-top:1px solid var(--rule);color:#edf5fa;line-height:1.4;font-weight:550}
+.story small{display:block;margin-bottom:6px;font-weight:400}
+.headlines{max-height:735px;overflow:auto;padding-right:12px;scrollbar-color:#375266 transparent}
+.tag{color:var(--amber);font-size:13px}
+.ranking{display:grid;gap:11px;margin:16px 0}
+.rank{display:grid;grid-template-columns:minmax(135px,1.4fr) 1fr 50px;align-items:center;gap:10px;font-size:14px}
+.track{height:7px;border-radius:5px;background:#243a4b;overflow:hidden}
+.track i{background:var(--accent);height:100%;display:block}
+.rank strong{text-align:right;font-weight:600}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:18px;margin:16px 0}
+.cols b{font-size:26px;font-weight:500;display:block}
+table{width:100%;border-collapse:collapse;font-size:14px;text-align:right}
+td,th{padding:11px 8px;border-bottom:1px solid var(--rule);white-space:nowrap}
+th{color:var(--muted);position:sticky;top:0;background:var(--panel)}
+td:first-child,th:first-child{text-align:left}
+.scroll{max-height:590px;overflow:auto}
+footer{margin:28px 0;padding:20px 0;border-top:1px solid var(--rule);font-size:14px;color:var(--muted)}
+footer a{margin-right:12px}.accent{color:var(--accent)}
+[hidden]{display:none!important}
+@media(max-width:850px){.grid{grid-template-columns:1fr}header{gap:10px}.intro{margin:20px 0 12px}.panel{padding:16px}.headlines{max-height:650px}.pin{width:27px;height:27px;font-size:12px}.controls>*{flex:1 1 125px}nav button{padding:8px}#clock{display:none}}
 </style>
-<main><header><small>CHICAGO &nbsp; / &nbsp; REPORTED INCIDENTS &nbsp; / &nbsp; LOCAL TIME</small>
-<h1 id="title">Hourly forecast</h1><b id="status">Loading…</b></header>
-<div id="content" hidden>
-<article><div>
-<section><h2>Expected across 22 districts</h2><strong id="estimate"></strong><p id="usual"></p><p id="conditions"></p></section>
-<section><h2>Latest published data used</h2><p id="last"></p><p>Reporting delays can exceed a week. Recent totals can change.</p></section>
-<section><h2>Historical evaluation</h2><p id="range"></p><p id="error"></p><p id="share"></p><p id="coverage"></p></section>
-<section><h2>Forecast verification</h2><p id="check"></p><div id="history"></div></section>
-</div><section><h2>Expected incidents by district</h2><p>These are average counts. They cannot pinpoint where the next incident will occur.</p>
-<table><thead><tr><th>District</th><th></th><th>Count</th></tr></thead><tbody id="rows"></tbody></table></section></article>
-<p>Sources &nbsp; <a href="https://data.cityofchicago.org/d/ijzp-q8t2">City of Chicago</a> · <a href="https://open-meteo.com/en/docs/previous-runs-api">Open-Meteo</a></p></div>
-<section id="sf" hidden><small>SAN FRANCISCO / SEPARATE PILOT / PACIFIC TIME</small>
-<h2>Dispatch activity and police incident forecasts</h2>
-<p id="calls"></p><p id="trial"></p><p id="scores"></p>
-<a href="https://data.sf.gov/d/gnap-fj3t">DataSF dispatches</a> ·
-<a href="https://data.sf.gov/d/wg3w-h783">Police incident reports</a></section></main>
+</head>
+<body>
+<header><div class="brand"><svg width="33" height="33" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="20" cy="20" r="17"/><ellipse cx="20" cy="20" rx="8" ry="17"/><path d="M3 20h34M7 10q13 7 26 0M7 30q13-7 26 0"/><circle cx="28" cy="13" r="5" fill="currentColor" stroke="#08131d"/></svg>Incident Atlas</div>
+<nav><button data-tab="world">World news</button><button data-tab="areas">Forecasts</button><button data-tab="audit">Missed predictions</button></nav>
+<small id="clock"></small></header>
+<main>
+<div class="intro flex"><h1 id="title">World news</h1><div class="flex"><small id="status" role="status">Checking sources…</small><button id="refresh">Refresh</button></div></div>
+<section id="world" class="grid">
+<div class="stack">
+<div class="panel">
+<div class="flex between"><h2>News coverage</h2><span class="label">Past 72 hours</span></div>
+<p>Choose a regional edition. Numbers count headlines from that edition, including stories about events elsewhere.</p>
+<div id="map" class="map" aria-label="Regional news editions"></div>
+<div class="flex" id="regions"></div>
+<p id="feeds"></p>
+</div>
+<div class="panel"><div class="flex between"><h2>Forecast coverage</h2><button data-go="areas">Explore areas</button></div>
+<div id="summary"></div>
+<p>Only areas with reporting data have estimates. Headlines never count as evidence that a predicted incident occurred.</p></div>
+</div>
+<div class="panel"><div class="flex between"><h2>Crime &amp; justice</h2><small id="count"></small></div>
+<div class="controls"><input id="search" type="search" placeholder="Country, city or keyword" aria-label="Search headlines"><select id="topic" aria-label="Topic"><option value="">All topics</option><option>Violence</option><option>Property</option><option>Fraud</option><option>Justice</option></select></div>
+<p id="feedTime"></p><div id="stories" class="headlines"></div>
+</div></section>
+<section id="areas" class="grid" hidden>
+<div class="panel"><div class="flex between"><h2>Area estimates</h2><select id="city" aria-label="Forecast coverage"><option>Chicago</option><option>San Francisco</option><option>England &amp; Wales</option></select></div>
+<div id="forecast"></div>
+<div id="areaControls" class="controls"><input type="search" id="filter" placeholder="Search district or area" aria-label="Filter areas"></div>
+<div id="bars" class="ranking"></div><p id="method"></p></div>
+<aside class="stack"><div id="context" class="panel"></div><div class="panel"><h2>What the estimates mean</h2><p>Counts represent expected reports over the displayed time window. A fractional value is an average. It does not give the probability of an individual crime.</p><p>The finest scale shown here is a reporting area. Districts can cross ZIP codes. No street addresses are used for forecasts.</p><button data-go="audit">Check missed predictions</button></div></aside>
+</section>
+<section id="audit" class="panel" hidden>
+<div class="flex between"><h2>Forecast review</h2><select id="mode" aria-label="Comparison"><option value="live">Issued · Chicago</option><option value="replay">Historical simulation · Chicago</option><option value="sf">Issued · San Francisco</option><option value="uk">Monthly estimates · England &amp; Wales</option></select></div>
+<p id="auditNote"></p>
+<div class="controls"><select id="district" aria-label="District"></select><select id="direction" aria-label="Miss type"><option value="">All comparisons</option><option value="more">More reports than forecast</option><option value="less">Fewer reports than forecast</option><option value="outside">Reports outside the top five</option></select><input type="date" id="day" aria-label="Local date"><button id="reset">Clear filters</button><button id="download">Download CSV</button></div>
+<div id="metrics" class="cols"></div><div class="scroll"><table><thead id="head"></thead><tbody id="body"></tbody></table></div>
+<p id="empty"></p><p>Difference = reported minus predicted. Positive differences indicate underestimates. Outside the top five counts reports in the other 17 districts, even if those districts had a nonzero forecast.</p></section>
+<footer>Sources &nbsp; <a href="https://data.cityofchicago.org/d/ijzp-q8t2">Chicago</a><a href="https://data.sf.gov/d/wg3w-h783">DataSF</a><a href="https://data.police.uk/">Police.uk · Open Government Licence</a><a href="https://open-meteo.com/">Open-Meteo</a><a href="https://www.naturalearthdata.com/">Natural Earth</a>
+<p>Headlines link to original reporting and may include allegations or evolving investigations. English-language coverage is selective. No worldwide incident total is implied.</p></footer>
+</main>
 <script>
-const el=id=>document.getElementById(id), put=(id,text)=>el(id).textContent=text;
-const time=s=>s.slice(0,16).replace('T',' ');
+const $=id=>document.getElementById(id), D={}, fmt=n=>Number(n).toFixed(2);
+const names={'001':'Central','002':'Wentworth','003':'Grand Crossing','004':'South Chicago','005':'Calumet','006':'Gresham','007':'Englewood','008':'Chicago Lawn','009':'Deering','010':'Ogden','011':'Harrison','012':'Near West','014':'Shakespeare','015':'Austin','016':'Jefferson Park','017':'Albany Park','018':'Near North','019':'Town Hall','020':'Lincoln','022':'Morgan Park','024':'Rogers Park','025':'Grand Central'};
+const label=k=>names[k]?k+' · '+names[k]:k;
+const editions={'North America':[23,28],'Latin America':[31,65],Europe:[51,24],Africa:[55,53],Asia:[75,34],Oceania:[89,75]};
+let edition='All', tableRows=[],headers=[];
+function node(tag,text,cls){
+ const n=document.createElement(tag);n.textContent=text;if(cls)n.className=cls;return n;
+}
+function clock(iso){return new Date(iso).toLocaleString('en-GB',{timeZone:'UTC',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})+' UTC'}
+function windowText(t){
+ const end=new Date(Date.parse(t+'Z')+3600000).toISOString();
+ return t.slice(0,10)+' · '+t.slice(11,16)+'–'+end.slice(11,16);
+}
+function local(zone){return new Intl.DateTimeFormat('sv-SE',{timeZone:zone,dateStyle:'short',timeStyle:'medium'}).format(new Date()).replace(' ','T')}
+function show(tab){
+ document.querySelectorAll('[data-tab]').forEach(btn=>{
+ const on=btn.dataset.tab===tab;btn.setAttribute('aria-pressed',on);$(btn.dataset.tab).hidden=!on;
+ if(on)$('title').textContent=btn.textContent;
+ });
+}
+document.querySelectorAll('[data-tab],[data-go]').forEach(btn=>btn.onclick=()=>{location.hash=btn.dataset.tab||btn.dataset.go;window.scrollTo(0,0)});
+function navigate(){show(['areas','audit'].includes(location.hash.slice(1))?location.hash.slice(1):'world')}
+onhashchange=navigate;navigate();
+function news(){
+ const feed=D.headlines,all=(feed?.items||[]).filter(a=>Date.now()-Date.parse(a.published)<72*3600000);
+ $('map').replaceChildren();$('regions').replaceChildren();
+ for(const region of ['All','World',...Object.keys(editions)]){
+  const total=all.filter(a=>region==='All'||a.edition===region).length;
+  function button(text,cls){
+   const b=node('button',text,cls);b.setAttribute('aria-pressed',region===edition);b.setAttribute('aria-label',region+' · '+total+' headlines');
+   b.onclick=()=>{edition=region;news();$('stories').scrollTop=0};return b;
+  }
+  $('regions').append(button(region));
+  if(editions[region]){
+   const [x,y]=editions[region],pin=button(total,'pin');pin.title=region;pin.style.left=x+'%';pin.style.top=y+'%';$('map').append(pin);
+  }
+ }
+ $('feeds').textContent=feed?feed.feeds_ok+' of '+feed.feeds_total+' RSS feeds responded · World includes general international editions.':'Feed unavailable';
+ $('feedTime').textContent=feed?'Collected '+clock(feed.fetched_at)+(Date.now()-Date.parse(feed.fetched_at)>3600000?' · Delayed':''):'Waiting for fresh data';
+ const q=$('search').value.trim().toLowerCase(),topic=$('topic').value;
+ const items=all.filter(a=>(edition==='All'||a.edition===edition)&&(!topic||a.topic===topic)&&[a.title,a.publisher,a.edition].join(' ').toLowerCase().includes(q));
+ $('count').textContent=items.length+' stories';$('stories').replaceChildren();
+ for(const a of items){
+  if(!/^https:\/\//.test(a.url))continue;
+  const link=node('a','','story');link.href=a.url;link.target='_blank';link.rel='noopener noreferrer';
+  link.append(node('small',a.publisher+' · '+a.topic+' · '+clock(a.published)),node('span',a.title));$('stories').append(link);
+ }
+ if(!items.length)$('stories').append(node('p','No recent headlines match. Try another edition or clear the search.'));
+}
+$('search').oninput=$('topic').onchange=news;
+function stat(title,value,detail){
+ const div=node('div','','stat');
+ div.append(node('div',title,'label'),node('div',value,'big'),node('p',detail));return div;
+}
+function forecasts(){
+ const c=D.latest,s=D.sf,u=D.regions,b=D.backtest,city=$('city').value;
+ const summary=$('summary'),f=$('forecast'),ctx=$('context');
+ summary.replaceChildren();f.replaceChildren();ctx.replaceChildren();$('bars').replaceChildren();
+ $('method').textContent='';$('areaControls').hidden=true;
+ for(const [name,info] of [['Chicago',c&&'22 districts · '+windowText(c.target_hour)+' CT'],['San Francisco',s&&'Citywide · '+windowText(s.forecast.target)+' PT'],['England & Wales',u&&Object.keys(u.areas).length+' central areas · '+u.target+' · Monthly']]){
+  const row=node('div','','stat flex between'),button=node('button',name);
+  button.onclick=()=>{$('city').value=name;$('filter').value='';forecasts();location.hash='areas';window.scrollTo(0,0)};
+  row.append(button,node('small',info||'Awaiting data'));summary.append(row);
+ }
+ let values=[];
+ if(city==='Chicago'&&c){
+  f.append(stat(windowText(c.target_hour)+' CT',c.expected_incidents.toFixed(1),'Expected reports across 22 districts · '+(local(c.timezone)>=c.target_hour?'Target hour has started or ended':'Upcoming hour')));
+  f.append(node('p','Issued '+clock(c.issued_utc)+' · Latest training hour '+windowText(c.last_reported_hour)+' CT'));
+  values=Object.entries(c.districts);
+  const w=c.weather_day_ahead;
+  ctx.append(node('h2','Chicago context'),stat('Last published hour used',c.last_reported_count,'Reports in the preceding 24 hours including this hour: '+c.previous_24h_count),node('p','Day-ahead weather · '+w.temperature_c+' °C · '+w.rain_and_snow_mm+' mm precipitation · '+w.wind_kmh+' km/h wind.'));
+  if(b)ctx.append(node('p','Historical test · '+b.hours+' hours · Mean absolute error '+b.scores.weather.city_mae+' reports per hour. The top five districts covered '+(100*b.scores.weather.top5_incident_share).toFixed(1)+'% of reports.'));
+  $('method').textContent='Chicago police districts · Relative bar lengths show expected counts. Report publication typically lags by over a week.';
+ }else if(city==='San Francisco'&&s){
+  const t=s.forecast;
+  f.append(stat(windowText(t.target)+' PT',fmt(t.estimates.with_dispatch),'Expected police incident numbers citywide · '+(local(s.timezone)>=t.target?'Target hour has started or ended':'Upcoming hour')));
+  f.append(node('p','Issued '+t.issued.replace('T',' ').slice(0,16)+' PT · Calendar-only comparison '+fmt(t.estimates.calendar)));
+  ctx.append(node('h2','Dispatch activity'),stat(windowText(s.recent_hour)+' PT',s.recent_dispatches,'Dispatched calls · Latest dispatch seen '+s.latest_dispatch.replace('T',' ').slice(0,16)+' PT'),node('p',(Date.parse(local(s.timezone)+'Z')-Date.parse(s.latest_dispatch+'Z')>2700000?'Delayed · ':'')+'Fetched '+s.fetched_at.replace('T',' ').slice(0,16)+' PT'+' · Some calls never lead to an incident report.'));
+  $('method').textContent='The experimental model used '+t.input_dispatches+' calls during '+windowText(t.input_hour)+' PT. It has no district breakdown.';
+ }else if(city==='England & Wales'&&u){
+  f.append(stat('Monthly baseline · '+u.target,Object.keys(u.areas).length+' areas','One-mile radius around each city centre. Estimates cover the whole month, including days already elapsed.'));
+  values=Object.entries(u.areas).map(([name,a])=>[name,a.estimate]);
+  ctx.append(node('h2','Last published month · '+u.through));
+  for(const [name,a] of Object.entries(u.areas))ctx.append(node('p',name+' · '+a.latest.toLocaleString()+' reports'));
+  if(u.withheld?.length)ctx.append(node('p','Withheld pending a coverage check: '+u.withheld.join(', '),'tag'));
+  $('method').textContent='Mean of six months from '+u.period[0]+' through '+u.through+'. Excludes antisocial behaviour. This monthly baseline is unvalidated.';
+ }else{f.append(node('p','This forecast is currently unavailable.'));ctx.append(node('p','Choose another region.'))}
+ $('areaControls').hidden=!values.length;
+ values.sort((a,b)=>b[1]-a[1]);const max=values[0]?.[1]||1;
+ for(const [key,n] of values){
+  if(!label(key).toLowerCase().includes($('filter').value.trim().toLowerCase()))continue;
+  const row=node('div','','rank'),track=node('div','','track'),bar=node('i','');
+  bar.style.width=100*n/max+'%';track.append(bar);
+  row.append(node('span',label(key)),track,node('strong',city==='Chicago'?fmt(n):n.toFixed(1)));$('bars').append(row);
+ }
+ if(values.length&&!$('bars').children.length)$('bars').append(node('p','No matching area.'));
+}
+$('city').onchange=()=>{$('filter').value='';forecasts()};
+$('filter').oninput=forecasts;
+function review(){
+ const mode=$('mode').value,chi=['live','replay'].includes(mode),uk=mode==='uk',b=D.backtest;
+ $('district').hidden=!chi;$('day').hidden=uk;$('direction').lastElementChild.disabled=!chi;
+ const area=chi?$('district').value:'',rows=[],filter=$('direction').value;
+ function add(date,place,predicted,actual,outside){
+  if(!uk&&$('day').value&&!date.startsWith($('day').value))return;
+  const delta=actual-predicted;
+  if((filter==='more'&&delta<=0)||(filter==='less'&&delta>=0)||(filter==='outside'&&!outside))return;
+  rows.push([date.replace('T',' ').slice(0,16),place,fmt(predicted),actual,fmt(delta),...(chi?[outside]:[])]);
+ }
+ function chicago(date,keys,pr,ac){
+  const top=keys.map((_,i)=>i).sort((i,j)=>pr[j]-pr[i]).slice(0,5);
+  if(area){
+   const i=keys.indexOf(area);if(i>=0)add(date,label(area),pr[i],ac[i],top.includes(i)?0:ac[i]);
+  }else{
+   const sum=a=>a.reduce((a,b)=>a+b,0);
+   add(date,'Chicago',sum(pr),sum(ac),sum(ac)-sum(top.map(i=>ac[i])));
+  }
+ }
+ let note='';
+ if(mode==='replay'){
+  const r=b?.replay;
+  note='Historical simulation · Chicago local hours. These estimates were reconstructed using earlier data. They were never issued live.';
+  if(r)r.actual.forEach((a,i)=>chicago(new Date(Date.parse(b.first_day+'T00:00:00Z')+3600000*i).toISOString(),r.districts,r.predicted[i],a));
+ }else if(mode==='live'){
+  note='Issued in advance · Chicago local hours. '+(D.issued?.length??'Unknown')+' saved hours · '+(D.verified?.length??0)+' compared. Missing outcomes are excluded until reports arrive.';
+  for(const item of D.verified||[]){
+   const k=Object.keys(item.districts);chicago(item.target_hour,k,k.map(x=>item.districts[x]),k.map(x=>item.observed_by_district[x]));
+  }
+ }else if(mode==='sf'){
+  note='San Francisco local hours · Compared with published police records after at least seven days. Dispatch calls are only a model input.';
+  for(const r of D.sf?.prospective.comparisons||[])add(r.target,'San Francisco',r.with_dispatch,r.observed);
+ }else{
+  note='Monthly city-centre baselines. Results appear when Police.uk releases a complete target month.';
+  for(const [month,places] of Object.entries(D.regions?.forecasts||{}))for(const [name,item] of Object.entries(places)){
+   const actual=D.regions.history[name]?.[month];if(Number.isFinite(actual))add(month,name,item.estimate,actual);
+  }
+ }
+ $('auditNote').textContent=note;
+ rows.sort((a,b)=>b[0].localeCompare(a[0]));tableRows=rows;
+ headers=[uk?'Month':'Hour starting', 'Area','Estimate','Reported','Difference',...(chi?['Outside top 5']:[])];
+ const tr=node('tr','');headers.forEach(h=>tr.append(node('th',h)));$('head').replaceChildren(tr);
+ const frag=document.createDocumentFragment();
+ for(const row of rows){
+  const tr=node('tr','');row.forEach((v,i)=>tr.append(node('td',v,i===4&&v>0?'tag':'')));frag.append(tr);
+ }
+ $('body').replaceChildren(frag);$('metrics').replaceChildren();
+ const total=i=>rows.reduce((a,r)=>a+Number(r[i]),0);
+ for(const [k,v] of [['Comparisons',rows.length],['Mean absolute error',rows.length?fmt(rows.reduce((a,r)=>a+Math.abs(r[4]),0)/rows.length):'—'],['Reported',rows.length?total(3):'—'],...(chi?[['Outside top five',rows.length?total(5):'—']]:[])]){
+  const item=node('div','');item.append(node('small',k),node('b',v));$('metrics').append(item);
+ }
+ $('download').disabled=!rows.length;
+ $('empty').textContent=rows.length?'':mode==='live'&&!D.verified?.length?'No published comparisons yet. Choose Historical simulation to review previous hours.':'No comparisons available for this selection.';
+}
+$('district').add(new Option('All Chicago districts',''));
+for(const k of Object.keys(names).sort())$('district').add(new Option(label(k),k));
+function clearReview(){$('district').value=$('day').value=$('direction').value='';review()}
+$('mode').onchange=$('reset').onclick=clearReview;
+for(const id of ['day','district','direction'])$(id).onchange=review;
+$('download').onclick=()=>{
+ const csv=[headers,...tableRows].map(row=>row.map(v=>'"'+String(v).replaceAll('"','""')+'"').join(',')).join('\r\n');
+ const a=node('a','');a.download='incident-atlas-'+$('mode').value+'.csv';a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+};
 async function get(view){
- const response=await fetch('/api/hourly/'+view,{cache:'no-store'});
- const data=await response.json();if(!response.ok)throw Error(data.error);return data;
+ const response=await fetch('/api/hourly/'+view,{cache:'no-store',signal:AbortSignal.timeout(15000)});
+ if(!response.ok)throw Error(view);return response.json();
 }
-async function load(){
- const [f,b,v]=await Promise.all(['latest','backtest','verified'].map(get));
- const s=b.scores.weather,w=f.weather_day_ahead;
- put('title',time(f.target_hour)+' · 60 minutes');
- put('status',f.expired?'Forecast issued earlier · target hour has started or ended':'Upcoming hour · awaiting published counts');
- put('estimate',f.expected_incidents.toFixed(1));
- put('usual','Average for the same hour over eight comparable weekdays: '+f.comparable_hour_mean);
- put('conditions',`Day-ahead weather forecast · ${w.temperature_c} °C · ${w.rain_and_snow_mm} mm precipitation · ${w.wind_kmh} km/h wind · ${w.temperature_change_3h_c} °C change over 3 hours`);
- put('last',time(f.last_reported_hour)+' · '+f.last_reported_count+' incidents in that hour · '+f.previous_24h_count+' over the 24 hours ending with it.');
- put('range',b.first_day+' to '+b.last_day+' · '+b.hours+' local hourly bins · '+b.gap_days+'-day reporting gap');
- put('error',`Average absolute error per hour was ${s.city_mae} incidents with weather and ${b.scores.calendar.city_mae} without it.`);
- put('share',`The five highest-ranked districts accounted for ${(100*s.top5_incident_share).toFixed(1)}% of reported incidents.`);
- put('coverage',`Capturing 80% took ${s.districts_for_80pct} districts. Capturing 90% took ${s.districts_for_90pct}.`);
- put('check',v.length?v.length+' forecasts compared with published reports.':'No saved forecasts have published outcomes yet.');
- el('history').replaceChildren();
- for(const item of v.slice(-5).reverse()){
- const line=document.createElement('p');line.textContent=time(item.target_hour)+' · '+item.expected_incidents+' predicted · '+item.observed+' reported';el('history').append(line)}
- const ranked=Object.entries(f.districts).sort((a,b)=>b[1]-a[1]);
- el('rows').replaceChildren();
- for(const [key,value] of ranked){
- const row=el('rows').insertRow();row.insertCell().textContent=key;
- const bar=document.createElement('i');bar.style.width=100*value/(ranked[0][1]||1)+'%';row.insertCell().append(bar);
- row.insertCell().textContent=value.toFixed(2)}
- el('content').hidden=false;
+async function refresh(){
+ if($('refresh').disabled)return;
+ $('refresh').disabled=true;$('status').textContent='Checking sources…';
+ const result=await Promise.allSettled(['latest','verified','issued','backtest','sf','regions','headlines'].map(async key=>D[key]=await get(key)));
+ const failed=result.filter(r=>r.status==='rejected').length;
+ $('status').textContent=failed?failed+' data files unavailable · showing saved values where possible':'Checked '+clock(Date.now());
+ $('refresh').disabled=false;news();forecasts();review();
 }
-function refresh(){load().catch(e=>{put('status',e.message);el('content').hidden=true})}
-async function loadSF(){
- try {
- const d=await get('sf'),f=d.forecast,p=d.prospective;
- put('calls', (d.stale?'Stale feed · ':'')+time(d.recent_hour)+' · '+d.recent_dispatches+' law enforcement dispatches in one hour. Calls can include non-criminal activity. Latest dispatch seen at '+time(d.latest_dispatch)+'.');
- put('trial',(d.expired?'Archived · ':'')+time(f.target)+' · One-hour forecast of distinct police incident numbers: '+f.estimates.with_dispatch.toFixed(2)+' with dispatch activity and '+f.estimates.calendar.toFixed(2)+' using calendar patterns alone.');
- put('scores',p.hours?p.hours+' hours scored. Mean absolute error with dispatches '+p.mean_absolute_error.with_dispatch+', calendar alone '+p.mean_absolute_error.calendar+'.':'Pending · Each hour is evaluated after seven days of reporting time.');
- el('sf').hidden=false;
- }catch{el('sf').hidden=true}
-}
-loadSF();setInterval(loadSF,60000);
-refresh();setInterval(refresh,60000);
-</script></html>
+$('refresh').onclick=refresh;
+function tick(){$('clock').textContent=clock(Date.now())}
+tick();refresh();setInterval(tick,30000);setInterval(refresh,300000);
+</script></body></html>

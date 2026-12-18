@@ -152,3 +152,39 @@ To reproduce the static build after running both Python workers once, run
 HTTP. Keep public/history across deployments and run
 `python scripts/publish_dashboard.py public --restore` before forecasting on
 a clean runner. Use requirements-hourly.txt for the standalone workers.
+
+## Incident Atlas
+
+The standalone dashboard at /hourly adds three views. Use #world, #areas or
+#audit to open one directly. The original React source is separate.
+
+* World news searches English-language crime and justice headlines from
+  16 RSS feeds. Each marker represents an editorial region, not a crime
+  location or crime rate. The feed keeps stories published in the past 72
+  hours, deduplicates links and uses keyword filters. Coverage is selective
+  and classification can be wrong. Links lead to the publishers. News is
+  never used to confirm forecasts. The dotted basemap uses public-domain
+  Natural Earth 1:110m land outlines.
+* Forecasts show Chicago police districts, citywide San Francisco, and
+  monthly estimates within one mile of selected city centres in England
+  and Wales. They do not represent ZIP boundaries. Police.uk data contains
+  public sector information licensed under the Open Government Licence v3.0.
+  Monthly estimates use six published months, excluding antisocial behaviour.
+  The worker stores counts only. Missing months and values below 20% of the
+  six-month median withhold an area for review. This heuristic can also
+  suppress genuine drops. The current-month estimate may be issued after
+  the month begins. It is unvalidated and separate from the hourly models.
+* Missed predictions displays published minus predicted counts. Chicago's
+  outside-top-five measure counts all reports outside the five highest
+  predicted districts. Missing outcomes stay pending. Use the historical
+  simulation selector for all 1,008 evaluation hours and per-district
+  review. Predictions in the simulation are rounded to three decimals.
+  All time filters use local wall time. The CSV contains the filtered rows.
+
+Run `python backend/headlines.py` and `python backend/regions.py` before the
+static export alongside the two hourly scripts. The workflow calls these
+automatically and preserves the first monthly estimate via regions.json.
+The first monthly fetch makes up to 36 area/month requests. In later runs
+it reuses complete months. The hosted public dashboard also attempts RSS
+refresh on demand with a ten-minute cache. If a source fails it can show
+earlier data with its collection time.

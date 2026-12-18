@@ -441,6 +441,11 @@ def export_json():
     return {"incidents": db.all_incidents()}
 
 
+@app.get("/world.svg")
+def world_map():
+    return FileResponse(os.path.join(os.path.dirname(__file__), "world.svg"))
+
+
 @app.get("/hourly")
 def hourly_dashboard():
     return FileResponse(os.path.join(os.path.dirname(__file__), "hourly.html"))
@@ -458,7 +463,7 @@ def hourly_results(view: str):
         data["stale"] = now - pd.Timestamp(data["latest_dispatch"]) > pd.Timedelta(minutes=45)
         data["expired"] = now >= pd.Timestamp(data["forecast"]["target"])
         return data
-    if view not in ("latest", "verified", "backtest"):
+    if view not in ("latest", "verified", "backtest", "issued", "headlines", "regions"):
         return JSONResponse({"error": "Unknown hourly view"}, status_code=404)
     path = ROOT / (view + ".json")
     if not path.exists():

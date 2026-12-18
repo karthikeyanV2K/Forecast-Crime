@@ -117,7 +117,11 @@ def backtest(counts, weather, lag=9):
         runs["calendar"].append(predict(train, target))
         runs["weather"].append(predict(train, target, weather))
     actual = np.vstack(observed)
-    return dict(first_day=str(day.date() - timedelta(days=41)), last_day=str(day.date()),
+    predicted = np.vstack(runs["weather"])
+    # Retain aligned district results so misses can be inspected by hour and area.
+    replay = dict(districts=list(counts.columns), actual=actual.astype(int).tolist(),
+                  predicted=predicted.round(3).tolist())
+    return dict(replay=replay, first_day=str(day.date() - timedelta(days=41)), last_day=str(day.date()),
                 gap_days=lag, hours=len(actual), incidents=int(actual.sum()),
                 scores={name: metrics(actual, np.vstack(values)) for name, values in runs.items()})
 
@@ -177,11 +181,15 @@ def refresh():
             raise ValueError("Target hour already started, refresh again")
         save(path, {**report, "issued_utc": issued.isoformat()})
     verified = []
+    issued_hours = []
     for entry in sorted(archive.glob("*.json")):
         old = json.loads(entry.read_text())
+        if pd.Timestamp(old["target_hour"]) >= counts.index[0]:
+            issued_hours.append(old["target_hour"])
         compared = verify(old, counts)
         if compared["status"] != "pending":
             verified.append(compared)
+    save(ROOT / "issued.json", issued_hours)
     save(ROOT / "verified.json", verified)
     lag = (target.normalize() - counts.index[-1].normalize()).days - 1
     save(ROOT / "backtest.json", backtest(counts, weather, lag))
