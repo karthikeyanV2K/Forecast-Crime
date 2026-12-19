@@ -341,6 +341,29 @@ def all_incidents(limit=None, offset=0):
     return [row_to_dict(r) for r in rows]
 
 
+_INCIDENT_FILTERS = ("area", "crime_category", "source", "event_type", "rarity_tier")
+
+
+def query_incidents(limit=500, offset=0, **filters):
+    """Filtered page of incidents. Filters run in SQL before paging, so a page
+    always holds matching rows; column names come from a fixed allowlist."""
+    where, params = [], []
+    for col in _INCIDENT_FILTERS:
+        if filters.get(col):
+            where.append(f"{col} = ?")
+            params.append(filters[col])
+    q = "SELECT * FROM incidents"
+    if where:
+        q += " WHERE " + " AND ".join(where)
+    q += " ORDER BY datetime LIMIT ? OFFSET ?"
+    conn = get_conn()
+    try:
+        rows = conn.execute(q, (*params, int(limit), int(offset))).fetchall()
+    finally:
+        conn.close()
+    return [row_to_dict(r) for r in rows]
+
+
 def count_incidents():
     conn = get_conn()
     n = conn.execute("SELECT COUNT(*) FROM incidents").fetchone()[0]
