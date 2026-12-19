@@ -27,6 +27,8 @@ def _samples(conn, where, params=(), n=3):
 
 
 def _check(cid, label, desc, count, repairable, sample=None, severity="warning"):
+    # SUM() over an empty table is NULL; an empty database has zero mismatches.
+    count = int(count or 0)
     return {
         "id": cid,
         "label": label,

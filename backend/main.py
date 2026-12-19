@@ -134,21 +134,17 @@ def health():
     return {"status": "ok", "incidents": cov["total"], "statistics": cov["statistics"]}
 
 
+# Public GET routes are unauthenticated, so every page size is capped.
+MAX_PAGE = 5000
+MAX_EXPORT = 100000
+
+
 @app.get("/api/incidents")
-def get_incidents(limit: int = Query(500), offset: int = 0, area: str = None,
-                  category: str = None, source: str = None, event_type: str = None,
-                  rarity: str = None):
-    rows = db.all_incidents(limit=limit, offset=offset)
-    if area:
-        rows = [r for r in rows if r.get("area") == area]
-    if category:
-        rows = [r for r in rows if r.get("crime_category") == category]
-    if source:
-        rows = [r for r in rows if r.get("source") == source]
-    if event_type:
-        rows = [r for r in rows if r.get("event_type") == event_type]
-    if rarity:
-        rows = [r for r in rows if r.get("rarity_tier") == rarity]
+def get_incidents(limit: int = Query(500, ge=1, le=MAX_PAGE), offset: int = Query(0, ge=0),
+                  area: str = None, category: str = None, source: str = None,
+                  event_type: str = None, rarity: str = None):
+    rows = db.query_incidents(limit=limit, offset=offset, area=area, crime_category=category,
+                              source=source, event_type=event_type, rarity_tier=rarity)
     return {"incidents": rows, "total": db.count_incidents()}
 
 
@@ -230,7 +226,7 @@ def ingest(connector: str, body: dict = Body(default={})):
 
 
 @app.get("/api/jobs")
-def jobs(limit: int = 50):
+def jobs(limit: int = Query(50, ge=1, le=500)):
     return {"jobs": db.get_jobs(limit=limit)}
 
 
@@ -240,7 +236,7 @@ def sources():
 
 
 @app.get("/api/statistics")
-def statistics(source: str = None, limit: int = 1000):
+def statistics(source: str = None, limit: int = Query(1000, ge=1, le=MAX_PAGE)):
     return {"statistics": db.get_statistics(source=source, limit=limit)}
 
 
@@ -311,12 +307,12 @@ def retrain_model(req: ForecastReq = Body(default_factory=ForecastReq)):
 
 
 @app.get("/api/forecasts")
-def get_forecasts(run_id: str = None, limit: int = 2000):
+def get_forecasts(run_id: str = None, limit: int = Query(2000, ge=1, le=MAX_PAGE)):
     return {"forecasts": db.get_forecasts(run_id=run_id, limit=limit), "latest_run": db.latest_run_id()}
 
 
 @app.get("/api/forecasts/latest")
-def forecasts_latest(limit: int = 5000):
+def forecasts_latest(limit: int = Query(5000, ge=1, le=MAX_PAGE)):
     rows, rid = db.latest_forecast_rows(limit=limit)
     dates = sorted({r["date"] for r in rows})
     return {"predictions": rows, "future_dates": dates, "run_id": rid, "info": db.latest_run_info()}
@@ -362,21 +358,21 @@ def verify(city: str = Form(""), incident_type: str = Form(""), use_latest: bool
 
 
 @app.get("/api/news/latest")
-def latest_news(city: str = "", limit: int = 10):
+def latest_news(city: str = "", limit: int = Query(10, ge=1, le=50)):
     q = f"crime {city}".strip()
     arts = nw.fetch_news(q, limit=limit)
     return {"query": q, "articles": arts}
 
 
 @app.get("/api/news/verifications")
-def news_verifications(limit: int = 100):
+def news_verifications(limit: int = Query(100, ge=1, le=1000)):
     return {"verifications": db.get_news_verifications(limit=limit)}
 
 
 # ---------------- live map data ----------------
 
 @app.get("/api/map/incidents")
-def map_incidents(limit: int = 400, days: int = None, source: str = None):
+def map_incidents(limit: int = Query(400, ge=1, le=MAX_PAGE), days: int = Query(None, ge=1, le=36500), source: str = None):
     rows = db.map_incidents(limit=limit, days=days, source=source)
     return {"incidents": rows, "count": len(rows)}
 
@@ -436,9 +432,10 @@ def backfill_status():
 
 
 @app.get("/api/export/csv")
-def export_csv():
+def export_csv(limit: int = Query(50000, ge=1, le=MAX_EXPORT), offset: int = Query(0, ge=0)):
     import csv, io
-    rows = db.all_incidents()
+    total = db.count_incidents()
+    rows = db.all_incidents(limit=limit, offset=offset)
     buf = io.StringIO()
     cols = ["id", "datetime", "lat", "lon", "area", "incident_type", "crime_category", "cause_primary", "severity", "rarity_tier", "source"]
     w = csv.DictWriter(buf, fieldnames=cols)
@@ -447,12 +444,16 @@ def export_csv():
         w.writerow({c: r.get(c, "") for c in cols})
     from fastapi.responses import Response
     return Response(content=buf.getvalue(), media_type="text/csv",
-                    headers={"Content-Disposition": "attachment; filename=incidents.csv"})
+                    headers={"Content-Disposition": "attachment; filename=incidents.csv",
+                             "X-Total-Count": str(total), "X-Truncated": str(offset + len(rows) < total).lower()})
 
 
 @app.get("/api/export/json")
-def export_json():
-    return {"incidents": db.all_incidents()}
+def export_json(limit: int = Query(20000, ge=1, le=MAX_EXPORT), offset: int = Query(0, ge=0)):
+    total = db.count_incidents()
+    rows = db.all_incidents(limit=limit, offset=offset)
+    return {"incidents": rows, "total": total, "offset": offset,
+            "truncated": offset + len(rows) < total}
 
 
 @app.get("/world.svg")
