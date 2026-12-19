@@ -46,6 +46,8 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
   const previous = useRef<Record<string, string>>({});
   const fetching = useRef(false);
   const registration = useRef<ServiceWorkerRegistration | null>(null);
+  const activeAdmin = useRef(adminToken);
+  activeAdmin.current = adminToken;
 
   const load = useCallback(async () => {
     if (fetching.current) return;
@@ -79,14 +81,25 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
   }, [load, loadStatus]);
   useEffect(() => { if (job?.finished_at) void load(); }, [job?.finished_at, load]);
 
-  const run = async (mode: "check" | "all" | "cities") => {
-    if (adminToken.length < 32) { setMessage("Enter your existing Render admin token at the top of the page. It stays in page memory."); return; }
+  const run = async (mode: "check" | "all" | "cities" | "maintenance") => {
+    if (adminToken.length < 32) { setMessage("Unlock with your existing Render admin token at the top of the page. It stays in page memory."); return; }
     setBusy(true); setMessage("");
     try {
       const headers = { Authorization: `Bearer ${adminToken}` };
       if (mode === "check") {
         const result = await request("/api/hourly/storage-check", { method: "POST", headers });
-        setMessage(`D1 initialized and connected. ${result.archives} earlier forecast issuances retained.`);
+        const usage = typeof result.database_bytes === "number"
+          ? ` D1 size: ${(result.database_bytes / 1_000_000).toFixed(2)} MB of 500 MB free database capacity.${result.database_bytes >= 400_000_000 ? " Storage approaching capacity." : ""}` : "";
+        setMessage(`D1 initialized and connected. ${result.archives} earlier forecast issuances retained. ${result.score_revisions ?? 0} archived comparison revisions.${usage}`);
+      } else if (mode === "maintenance") {
+        let pruned = 0;
+        for (let i = 0; i < 10; i++) {
+          if (activeAdmin.current !== adminToken) break;
+          const result = await request("/api/hourly/maintenance", { method: "POST", headers });
+          pruned += result.pruned;
+          setMessage(`Pruned ${pruned} expired cache snapshots; original issuances and comparison records retained.${result.complete ? " Maintenance complete." : " Check again for more expired snapshots."}`);
+          if (result.complete) break;
+        }
       } else {
         await request(`/api/hourly/refresh?scope=${mode}`, { method: "POST", headers });
         setJob({ state: "running" });
@@ -142,11 +155,13 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
     </div>
     <div className={card}>
       <h3 className="font-semibold">Refresh and save to D1</h3>
-      <p className="text-sm text-slate-300 my-2">Use the existing admin token above. One refresh does not require an upload, and never deletes earlier forecast issuances.</p>
+      <p className="text-sm text-slate-300 my-2">Unlock using the existing admin token above. One refresh does not require an upload, and never deletes earlier forecast issuances.</p>
+      <p className="text-xs text-slate-400">Manual retention keeps the latest view, preserves official comparison revisions, and prunes eligible caches older than 7 days (news: 3 days).</p>
       <div className="flex flex-wrap gap-2">
         <button className={btn} disabled={busy || running} onClick={() => run("all")}>Refresh all public data</button>
         <button className={btn} disabled={busy || running} onClick={() => run("cities")}>Refresh cities only</button>
         <button className={btn} disabled={busy || running} onClick={() => run("check")}>Initialize / check D1</button>
+        <button className={btn} disabled={busy || running || !adminToken} onClick={() => run("maintenance")}>Prune expired cache (up to 10)</button>
         <button className={btn} onClick={() => { void load(); void loadStatus(); }}>Read saved data</button>
       </div>
       <div className="mt-3 text-sm space-y-1" role="status">

@@ -94,6 +94,14 @@ class Storage:
     def check(self):
         return self.request("GET", "/api/storage/check")
 
+    def maintain(self):
+        result = self.request("POST", "/api/storage/maintenance", {})
+        if (not isinstance(result, dict) or result.get("pruned") not in (0, 1)
+                or not isinstance(result.get("complete"), bool)
+                or not isinstance(result.get("score_rows"), int) or result["score_rows"] < 0):
+            raise StorageError("Invalid retention acknowledgement")
+        return result
+
     def snapshot(self, view):
         if view not in {"headlines", "regions", "observed"}:
             raise StorageError("Unsupported atlas view")

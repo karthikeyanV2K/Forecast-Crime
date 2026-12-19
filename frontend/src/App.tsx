@@ -53,15 +53,45 @@ export default function App() {
   const [retrainMin, setRetrainMin] = useState(3);
 
   const [adminToken, setAdminToken] = useState("");
+  const [tokenInput, setTokenInput] = useState("");
+  const activeToken = useRef("");
+  const [exportOffset, setExportOffset] = useState(0);
   const [busy, setBusy] = useState<string>("");
   const [msg, setMsg] = useState("");
   const [tab, setTab] = useState<Tab>("overview");
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-  const started = useRef(false);
+  const lockWorkspace = () => {
+    activeToken.current = "";
+    setAdminToken(""); setTokenInput(""); setTab("overview");
+    setSummary(null); setTrend([]); setPredictions([]); setFutureDates([]);
+    setAlerts([]); setVerification(null); setLatestNews([]); setMapIncidents([]);
+    setReport(null); setEngine(null); setRepairSummary(null); setRetrainInfo(null);
+    setLastUpdated(null); setExportOffset(0); setMsg("");
+    setCity(""); setIncidentType(""); setNewsCity("");
+  };
+  const unlockWorkspace = async () => {
+    if (tokenInput.length < 32) { setMsg("Enter your existing Render admin token."); return; }
+    const token = tokenInput;
+    setBusy("unlock"); setMsg("");
+    try {
+      const result = await axios.get(API + "/admin/session", { headers: { Authorization: `Bearer ${token}` } });
+      if (!result.data?.authorized) throw new Error("Authorization failed");
+      activeToken.current = token;
+      setAdminToken(token); setTokenInput(""); setMsg("Admin workspace unlocked.");
+    } catch { setMsg("Could not unlock. Check your Render admin token."); }
+    finally { setBusy(""); }
+  };
+  const adminGet = async (url: string, config: Parameters<typeof axios.get>[1] = {}) => {
+    const token = activeToken.current;
+    if (!token) throw new Error("Unlock the admin workspace first");
+    const response = await axios.get(url, { ...config, headers: { Authorization: `Bearer ${token}` } });
+    if (activeToken.current !== token) throw new Error("Workspace locked");
+    return response;
+  };
 
   const loadSummary = async () => {
     try {
-      const r = await axios.get(`${API}/analytics/summary`);
+      const r = await adminGet(`${API}/analytics/summary`);
       setSummary(r.data);
       setLastUpdated(new Date());
     } catch { /* keep old data */ }
@@ -69,49 +99,49 @@ export default function App() {
 
   const loadTrend = async () => {
     try {
-      const r = await axios.get(`${API}/analytics/trends`, { params: { freq: "M" } });
+      const r = await adminGet(`${API}/analytics/trends`, { params: { freq: "M" } });
       setTrend(r.data.series || []);
     } catch { /* ignore */ }
   };
 
   const loadMapIncidents = async () => {
     try {
-      const r = await axios.get(`${API}/map/incidents`, { params: { limit: 350 } });
+      const r = await adminGet(`${API}/map/incidents`, { params: { limit: 350 } });
       setMapIncidents((r.data.incidents || []).filter((i: Mappt) => i.lat != null && i.lon != null));
     } catch { /* ignore */ }
   };
 
   const loadHealth = async () => {
     try {
-      const r = await axios.get(`${API}/quality/report`);
+      const r = await adminGet(`${API}/quality/report`);
       setReport(r.data);
     } catch { /* ignore */ }
   };
 
   const loadStatus = async () => {
     try {
-      const r = await axios.get(`${API}/quality/status`);
+      const r = await adminGet(`${API}/quality/status`);
       setEngine(r.data);
     } catch { /* ignore */ }
   };
 
   const loadAlerts = async () => {
     try {
-      const r = await axios.get(`${API}/alerts`, { params: { threshold: 1 } });
+      const r = await adminGet(`${API}/alerts`, { params: { threshold: 1 } });
       setAlerts(r.data.alerts || []);
     } catch { /* ignore */ }
   };
 
   const loadLatestNews = async (c: string = "") => {
     try {
-      const r = await axios.get(`${API}/news/latest`, { params: { city: c, limit: 12 } });
+      const r = await adminGet(`${API}/news/latest`, { params: { city: c, limit: 12 } });
       setLatestNews(r.data.articles || []);
     } catch { /* ignore */ }
   };
 
   const loadLatestForecasts = async (): Promise<boolean> => {
     try {
-      const r = await axios.get(`${API}/forecasts/latest`);
+      const r = await adminGet(`${API}/forecasts/latest`);
       const rows: Pred[] = (r.data.predictions || []).map((p: any) => ({
         area: p.area, lat: p.lat, lon: p.lon, date: p.date,
         predicted_count: p.predicted_count, low: p.low, high: p.high, risk: p.risk,
@@ -125,7 +155,13 @@ export default function App() {
     }
   };
 
-  const adminPost = (url: string, body?: unknown) => axios.post(url, body, { headers: { Authorization: `Bearer ${adminToken}` } });
+  const adminPost = async (url: string, body?: unknown) => {
+    const token = activeToken.current;
+    if (!token) throw new Error("Unlock the admin workspace first");
+    const response = await axios.post(url, body, { headers: { Authorization: `Bearer ${token}` } });
+    if (activeToken.current !== token) throw new Error("Workspace locked");
+    return response;
+  };
 
   const runForecast = async (days: number = horizon, extra?: { window_days?: number; max_areas?: number; min_total?: number }) => {
     setBusy("forecast");
@@ -149,8 +185,7 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (started.current) return;
-    started.current = true;
+    if (!adminToken) return;
     (async () => {
       await Promise.all([loadSummary(), loadTrend(), loadLatestNews(""), loadMapIncidents(), loadHealth(), loadStatus()]);
       const ok = await loadLatestForecasts();
@@ -159,11 +194,12 @@ export default function App() {
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [adminToken]);
 
   useEffect(() => {
+    if (!adminToken) return;
     const id = window.setInterval(() => {
-      if (busy) return;
+      if (busy || !activeToken.current) return;
       loadSummary();
       loadMapIncidents();
       loadHealth();
@@ -171,7 +207,25 @@ export default function App() {
     }, 15000);
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [busy]);
+  }, [busy, adminToken]);
+
+  const exportPage = async (format: "csv" | "json") => {
+    setBusy("export"); setMsg("");
+    try {
+      const r = await adminGet(`${API}/export/${format}`, { params: { limit: 1000, offset: exportOffset }, responseType: format === "csv" ? "text" : "json" });
+      const count = format === "csv" ? Number(r.headers["x-page-count"]) : r.data.incidents.length;
+      const total = format === "csv" ? Number(r.headers["x-total-count"]) : r.data.total;
+      const truncated = format === "csv" ? r.headers["x-truncated"] === "true" : r.data.truncated;
+      const next = format === "csv" ? Number(r.headers["x-next-offset"]) : r.data.next_offset;
+      const blob = new Blob([format === "csv" ? r.data : JSON.stringify(r.data, null, 2)], { type: format === "csv" ? "text/csv" : "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a"); a.href = url; a.download = `incidents-${exportOffset}.${format}`; a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      if (truncated && Number.isSafeInteger(next) && next > exportOffset) setExportOffset(next);
+      setMsg(`Exported ${count} of ${total} matching records. ${truncated ? "Next page is ready." : "Last page."}`);
+    } catch { setMsg("Export failed. Check authorization or try CSV for an oversized raw record."); }
+    finally { setBusy(""); }
+  };
 
   const verifyNews = async () => {
     setBusy("news");
@@ -303,8 +357,12 @@ export default function App() {
           <div><h1 className="text-2xl font-semibold text-white">Forecast-Crime</h1>
             <p className="text-sm text-slate-400">Incident analytics and forecast evaluation</p></div>
           <div className="flex flex-wrap items-center gap-3 text-sm">
-            <label className="text-slate-400">Admin token <input className={field} type="password" autoComplete="off" value={adminToken} onChange={e => setAdminToken(e.target.value)} placeholder="Required for writes" /></label>
-            <span className="text-slate-400">{lastUpdated ? "Updated " + lastUpdated.toLocaleTimeString() : "Waiting for data"}</span>
+            {adminToken ? <button className={action} onClick={lockWorkspace} disabled={!!busy}>Lock admin workspace</button> :
+              <form className="flex flex-wrap items-center gap-2" onSubmit={e => { e.preventDefault(); void unlockWorkspace(); }}>
+                <label className="text-slate-400">Admin token <input className={field} type="password" autoComplete="off" value={tokenInput} onChange={e => setTokenInput(e.target.value)} placeholder="Optional for public forecasts" /></label>
+                <button className={action} type="submit" disabled={!!busy}>Unlock</button>
+              </form>}
+            {adminToken && <span className="text-slate-400">{lastUpdated ? "Updated " + lastUpdated.toLocaleTimeString() : "Loading private data"}</span>}
             <a className={action} href="/hourly">Hourly dashboard</a>
             <a className={action} href="/hourly#world">World atlas</a>
           </div>
@@ -312,7 +370,7 @@ export default function App() {
       </header>
       <main className="max-w-7xl mx-auto px-4 py-5 md:px-8 space-y-5">
         <nav aria-label="Dashboard views" className="flex gap-2 overflow-auto">
-          {TABS.map((t) => <button key={t} onClick={() => setTab(t)} aria-current={tab === t ? "page" : undefined}
+          {(adminToken ? TABS : (["overview"] as const)).map((t) => <button key={t} onClick={() => setTab(t)} aria-current={tab === t ? "page" : undefined}
             className={`flex items-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-sm ${tab === t ? "bg-sky-500/20 text-sky-200" : "text-slate-400 hover:bg-slate-800"}`}>
             <Icon name={t} />{TAB_LABEL[t]}
           </button>)}
@@ -321,6 +379,8 @@ export default function App() {
 
         {tab === "overview" && <>
           <ForecastMonitor adminToken={adminToken} />
+          {!adminToken && <section className={panel}><h2 className="text-lg">Private incident workspace</h2><p className="text-sm text-slate-400">Public forecasts and official aggregated reports are above. Unlock with your Render admin token to view uploaded records, private analytics and exports.</p></section>}
+          {adminToken && <>
           <section className={panel}><h2 className="text-lg">Uploaded incident analytics</h2><p className="text-sm text-slate-400">Separate from the public feed and D1 forecast engine. {summary?.total ? "Counts below describe this uploaded dataset." : "No incident records loaded here; the values do not represent zero crimes in the world."}</p></section>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <StarCard label="Uploaded incidents" value={summary?.total ? fmtNum(summary.total) : "No data"} />
@@ -340,6 +400,7 @@ export default function App() {
             <section className={panel}><h2 className="mb-3">Reported causes</h2><BarList rows={causeRows.slice(0, 8)} gradient="bg-violet-400" /></section>
             <section className={panel}><h2 className="mb-3">Country coverage</h2><BarList rows={countryRows} gradient="bg-emerald-400" /></section>
           </div>
+          </>}
         </>}
         {tab === "map" && <section className={panel}>
           <div className="flex items-center justify-between mb-4 gap-3"><h2 className="text-lg">Reported incidents and area forecasts</h2>
@@ -431,7 +492,8 @@ export default function App() {
           <label className="block text-sm mb-3">CSV file <input className={field + " block mt-2"} type="file" accept=".csv,text/csv" disabled={!!busy} onChange={(e) => {
             const f = e.target.files?.[0]; if (f) uploadFile(f); e.target.value = "";
           }} /></label>
-          <div className="flex gap-3"><a className={action} href="/api/export/csv">Export CSV</a><a className={action} href="/api/export/json">Export JSON</a></div>
+          <p className="text-sm text-slate-400 mb-2">Private downloads are paged and capped by response size. Next offset: {fmtNum(exportOffset)}.</p>
+          <div className="flex flex-wrap gap-3"><button className={action} disabled={!!busy} onClick={() => exportPage("csv")}>Export CSV page</button><button className={action} disabled={!!busy} onClick={() => exportPage("json")}>Export JSON page</button><button className={action} disabled={!!busy} onClick={() => setExportOffset(0)}>Start from first page</button></div>
         </section>}
       </main>
     </div>
