@@ -33,6 +33,7 @@ def test_quality_report_on_empty_database(client):
     assert r.status_code == 200
     assert r.json()["total"] == 0
     assert r.json()["mismatch_total"] == 0
+    assert r.json()["status"] == "no_incident_data"
 
 
 def test_incidents_limit_is_capped_and_validated(client):
@@ -71,6 +72,16 @@ def test_other_list_routes_reject_huge_limits(client):
     for path in ("/api/jobs", "/api/statistics", "/api/forecasts", "/api/forecasts/latest",
                  "/api/news/verifications", "/api/map/incidents"):
         assert client.get(path + "?limit=1000000000").status_code == 422, path
+
+
+def test_news_verification_preserves_bounds_and_distinguishes_related_articles(client, monkeypatch):
+    monkeypatch.setattr(db, "get_news_verifications", lambda limit: [
+        {"area": "fixture", "article_count": 1, "verified": True}
+    ])
+    assert client.get("/api/news/verifications?limit=1001").status_code == 422
+    row = client.get("/api/news/verifications?limit=1").json()["verifications"][0]
+    assert row["related_articles_found"] is True
+    assert row["verified"] is False
 
 
 def test_writes_still_require_admin_token(client):

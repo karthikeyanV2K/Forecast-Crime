@@ -1,6 +1,7 @@
 // The only D1 writer is this authenticated gateway. Never expose raw SQL,
 // account credentials, or archive mutation operations to HTTP clients.
-const VIEWS = new Set(["latest", "sf", "verified", "backtest", "issued", "headlines", "regions"]);
+const VIEWS = new Set(["latest", "sf", "verified", "backtest", "issued", "headlines", "regions", "observed"]);
+const ATLAS_VIEWS = new Set(["headlines", "regions", "observed"]);
 const CITIES = new Set(["chicago", "sf"]);
 const KEY = /^\d{8}-\d{2}\.json$/;
 const MAX_BODY = 1_800_000;
@@ -135,7 +136,9 @@ async function publish(request, db) {
   // fresher results even when they arrive later.
   for (const [view, value] of Object.entries(body.views)) {
     const payload = serialize(value);
-    const rank = view === "sf" ? sf : ["latest", "verified", "backtest", "issued"].includes(view) ? chicago : "";
+    const rank = view === "sf" ? sf : ["latest", "verified", "backtest", "issued"].includes(view) ? chicago :
+      ATLAS_VIEWS.has(view) && typeof value.fetched_at === "string" && Number.isFinite(Date.parse(value.fetched_at))
+        ? new Date(value.fetched_at).toISOString() : "";
     if (encoder.encode(payload).length > MAX_ENTRY) return json({ error: "Oversized snapshot" }, 413);
     const sha = await digest(payload);
     statements.push(db.prepare("INSERT INTO forecast_payload(sha256,payload) VALUES(?,?) ON CONFLICT(sha256) DO NOTHING").bind(sha, payload));
@@ -165,6 +168,13 @@ export async function storageResponse(request, env) {
       if (path === "/api/storage/check" && request.method === "GET") {
         const row = await db.prepare("SELECT COUNT(*) AS archives FROM forecast_issuance").first();
         return json({ initialized: true, archives: row.archives });
+      }
+      if (path === "/api/storage/view" && request.method === "GET") {
+        const view = url.searchParams.get("view");
+        if (!ATLAS_VIEWS.has(view)) return json({ error: "Invalid snapshot view" }, 400);
+        const row = await db.prepare("SELECT p.payload, s.sha256 FROM forecast_snapshot s JOIN forecast_payload p ON s.sha256=p.sha256 WHERE s.view=? ORDER BY s.rank_key DESC, s.id DESC LIMIT 1").bind(view).first();
+        if (row && await digest(row.payload) !== row.sha256) return json({ error: "Snapshot integrity check failed" }, 503);
+        return json({ snapshot: row || null });
       }
       if (path === "/api/storage/publish" && request.method === "POST") return await publish(request, db);
       if (path === "/api/storage/issuance" && request.method === "GET") {

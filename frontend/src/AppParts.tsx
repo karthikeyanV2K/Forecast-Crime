@@ -64,7 +64,7 @@ type Tab = (typeof TABS)[number];
 
 const TAB_LABEL: Record<Tab, string> = {
   overview: "Overview",
-  map: "Live Map",
+  map: "Uploaded Map",
   forecast: "Forecast",
   alerts: "Alerts",
   news: "News",
@@ -73,7 +73,7 @@ const TAB_LABEL: Record<Tab, string> = {
 };
 
 function fmtNum(n: number | null | undefined): string {
-  if (n == null || Number.isNaN(Number(n))) return "0";
+  if (n == null || !Number.isFinite(Number(n))) return "—";
   return Number(n).toLocaleString();
 }
 

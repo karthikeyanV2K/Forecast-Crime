@@ -24,6 +24,7 @@ PATHS = {
     "latest": "latest.json", "sf": "sf/latest.json",
     "verified": "verified.json", "backtest": "backtest.json",
     "issued": "issued.json", "headlines": "headlines.json", "regions": "regions.json",
+    "observed": "observed.json",
 }
 MAX_BODY = 1_800_000
 
@@ -92,6 +93,25 @@ class Storage:
 
     def check(self):
         return self.request("GET", "/api/storage/check")
+
+    def snapshot(self, view):
+        if view not in {"headlines", "regions", "observed"}:
+            raise StorageError("Unsupported atlas view")
+        response = self.request("GET", "/api/storage/view?" + urlencode({"view": view}))
+        if "snapshot" not in response:
+            raise StorageError("Invalid snapshot response")
+        row = response["snapshot"]
+        if row is None:
+            return None
+        try:
+            if hashlib.sha256(row["payload"].encode()).hexdigest() != row["sha256"]:
+                raise ValueError()
+            value = json.loads(row["payload"])
+            if not isinstance(value, dict):
+                raise ValueError()
+            return value
+        except (KeyError, ValueError, TypeError, AttributeError):
+            raise StorageError("Snapshot integrity check failed") from None
 
     def archive(self, city, since=""):
         after = ""
@@ -200,18 +220,54 @@ def refresh_city(client, city, root=ROOT):
     publish_city(client, city, views)
 
 
-def refresh():
+def refresh_atlas(client, view, root=ROOT):
+    """Publish one independent atlas view; retain prior D1 data on failure."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import hourly
+
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / PATHS[view]
+    if view == "headlines":
+        import headlines
+        headlines.refresh()
+        value = json.loads(path.read_text())
+    elif view == "regions":
+        import regions
+        # A new free Render instance may have lost its local cache. Restore
+        # earlier issued monthly forecasts and history before fitting again.
+        prior = client.snapshot(view)
+        if prior is not None:
+            hourly.save(path, prior)
+        regions.refresh()
+        value = json.loads(path.read_text())
+    elif view == "observed":
+        import public_atlas
+        value = public_atlas.refresh(client.snapshot(view))
+        if not any(s["state"] in {"sampled", "no_usable_reports"} for s in value["sources"].values()):
+            raise StorageError("No current official crime source responded; earlier snapshot retained")
+        hourly.save(path, value)
+    else:
+        raise StorageError("Unknown atlas view")
+    client.publish([], {view: value})
+
+
+def refresh(include_atlas=False, progress=None):
     client = Storage()
     client.init()
     result = {}
-    # Independent feed failures must not erase the other city.
-    for city in ("sf", "chicago"):
+    # Independent feed failures must not erase other saved results.
+    jobs = [("sf", refresh_city), ("chicago", refresh_city)]
+    if include_atlas:
+        jobs += [("headlines", refresh_atlas), ("observed", refresh_atlas), ("regions", refresh_atlas)]
+    for name, callback in jobs:
+        if progress:
+            progress(name, dict(result))
         try:
-            refresh_city(client, city)
-            result[city] = "saved_and_verified"
+            callback(client, name)
+            result[name] = "saved_and_verified"
         except Exception as exc:
             # Only sanitized errors; never log exception request context.
-            result[city] = str(exc) if isinstance(exc, StorageError) else type(exc).__name__
+            result[name] = str(exc) if isinstance(exc, StorageError) else type(exc).__name__
     return result
 
 
@@ -246,20 +302,25 @@ def job_status():
     return dict(_status)
 
 
-def start_job():
+def start_job(include_atlas=False):
     global _status
     Storage()  # Fail closed if the Render secrets are absent.
     if not _lock.acquire(blocking=False):
         return False
-    _status = {"state": "running", "started_at": datetime.now(timezone.utc).isoformat()}
+    _status = {"state": "running", "started_at": datetime.now(timezone.utc).isoformat(), "sources": {}}
 
     def run():
         global _status
         started = _status["started_at"]
         try:
-            result = refresh()
+            def progress(name, result):
+                global _status
+                _status = {"state": "running", "started_at": started, "current": name, "sources": result}
+
+            result = refresh(include_atlas=include_atlas, progress=progress)
             success = all(value == "saved_and_verified" for value in result.values())
-            _status = {"state": "complete" if success else "failed", "cities": result,
+            _status = {"state": "complete" if success else "partial" if any(v == "saved_and_verified" for v in result.values()) else "failed",
+                       "cities": {k: v for k, v in result.items() if k in FOLDERS}, "sources": result,
                        "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat()}
         except Exception as exc:
             _status = {"state": "failed", "error": str(exc) if isinstance(exc, StorageError) else type(exc).__name__}
@@ -280,10 +341,11 @@ if __name__ == "__main__":
     parser.add_argument("command", choices=("refresh", "check", "import-state"))
     parser.add_argument("path", nargs="?", type=Path)
     parser.add_argument("--archives-only", action="store_true")
+    parser.add_argument("--atlas", action="store_true", help="Also refresh crime news, official H3 observations and UK monthly views")
     args = parser.parse_args()
     try:
         if args.command == "refresh":
-            result = refresh()
+            result = refresh(include_atlas=args.atlas)
             print(json.dumps(result))
             sys.exit(0 if all(v == "saved_and_verified" for v in result.values()) else 1)
         elif args.command == "check":

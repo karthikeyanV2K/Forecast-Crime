@@ -51,6 +51,9 @@ def verify_predictions(predictions, city="", incident_type="", max_areas=10):
             "query": q,
             "article_count": len(arts),
             "articles": arts[:5],
-            "verified": len(arts) > 0,
+            # Article search is contextual only: it cannot establish an
+            # observed count or confirm that a forecast was correct.
+            "related_articles_found": bool(arts),
+            "verified": False,
         }
     return results

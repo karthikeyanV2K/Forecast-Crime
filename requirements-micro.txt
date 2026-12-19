@@ -1,2 +1,2 @@
-# Optional offline H3 evaluation; does not change live service dependencies.
+# H3 for standalone offline evaluation; also installed by requirements.txt.
 h3>=4.1,<5
