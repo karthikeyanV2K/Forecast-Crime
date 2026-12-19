@@ -27,6 +27,8 @@ def _samples(conn, where, params=(), n=3):
 
 
 def _check(cid, label, desc, count, repairable, sample=None, severity="warning"):
+    # SQL SUM returns NULL when there are no rows, not an observed error.
+    count = int(count or 0)
     return {
         "id": cid,
         "label": label,
@@ -154,7 +156,7 @@ def run_checks():
         "mismatch_checks": len(mismatched),
         "mismatch_total": int(sum(x["count"] for x in mismatched)),
         "repairable_total": int(sum(x["count"] for x in mismatched if x["repairable"])),
-        "status": "ok" if not mismatched else ("attention" if not any(x["repairable"] for x in mismatched) else "recoverable"),
+        "status": ("no_incident_data" if not total else "ok") if not mismatched else ("attention" if not any(x["repairable"] for x in mismatched) else "recoverable"),
     }
 
 
