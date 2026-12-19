@@ -465,6 +465,37 @@ def hourly_dashboard():
     return FileResponse(os.path.join(os.path.dirname(__file__), "hourly.html"))
 
 
+@app.post("/api/hourly/refresh", status_code=202)
+def manual_hourly_refresh():
+    """Explicit admin request only; no cron or startup task."""
+    import d1_storage
+    try:
+        if not d1_storage.start_job():
+            return JSONResponse({"error": "Refresh already running"}, status_code=409)
+    except d1_storage.StorageError:
+        return JSONResponse({"error": "Durable storage is not configured"}, status_code=503)
+    return {"state": "accepted"}
+
+
+@app.post("/api/hourly/storage-check")
+def storage_check():
+    """Authenticated connectivity check; initializes schema idempotently."""
+    import d1_storage
+    try:
+        client = d1_storage.Storage()
+        client.init()
+        return client.check()
+    except d1_storage.StorageError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
+
+
+@app.get("/api/hourly/refresh-status")
+def manual_hourly_status():
+    import d1_storage
+    # Status only; no stored token, upstream details or request objects.
+    return d1_storage.job_status()
+
+
 @app.get("/api/hourly/{view}")
 def hourly_results(view: str):
     from hourly import ROOT

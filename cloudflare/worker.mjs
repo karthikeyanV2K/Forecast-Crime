@@ -1,3 +1,5 @@
+import { storageResponse } from "./storage.mjs";
+
 const BACKEND = "https://forecast-crime.onrender.com";
 
 function isBackendPath(path) {
@@ -11,6 +13,8 @@ export function createWorker(upstreamFetch = fetch) {
   return {
     async fetch(request, env) {
       const url = new URL(request.url);
+      const stored = await storageResponse(request, env);
+      if (stored) return stored;
       if (!isBackendPath(url.pathname)) return env.ASSETS.fetch(request);
 
       // Assign the path and query rather than resolving an untrusted relative
