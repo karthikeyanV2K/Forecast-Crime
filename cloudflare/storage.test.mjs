@@ -137,3 +137,19 @@ test("D1 failures do not masquerade as valid public forecasts", async () => {
   await call("/api/storage/init", "POST", {});
   assert.equal(await (await call("/api/hourly/latest")).text(), "fallback");
 });
+
+test("authenticates atlas restore and preserves the newest snapshot", async () => {
+  const { call } = fixture();
+  await call("/api/storage/init", "POST", {});
+  assert.equal((await call("/api/storage/view?view=observed", "GET", undefined, false)).status, 401);
+  assert.deepEqual(await (await call("/api/storage/view?view=observed")).json(), { snapshot: null });
+  const latest = { fetched_at: "2026-12-19T10:00:00Z", sources: { chicago: { state: "sampled", cells: [] } } };
+  const old = { fetched_at: "2026-12-18T10:00:00Z", sources: {} };
+  for (const value of [latest, old]) {
+    assert.equal((await call("/api/storage/publish", "POST", { archive: [], views: { observed: value } })).status, 200);
+  }
+  assert.deepEqual(await (await call("/api/hourly/observed", "GET", undefined, false)).json(), latest);
+  const stored = await (await call("/api/storage/view?view=observed")).json();
+  assert.deepEqual(JSON.parse(stored.snapshot.payload), latest);
+  assert.equal(stored.snapshot.sha256.length, 64);
+});

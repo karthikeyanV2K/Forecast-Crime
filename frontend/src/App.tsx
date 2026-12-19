@@ -3,6 +3,7 @@ import axios from "axios";
 
 import { API, TABS, TAB_LABEL, fmtNum, shortDate, Icon, StarCard, BarList, RiskBadge, StatusPill } from "./AppParts";
 import type { Summary, TrendPoint, Pred, Mappt, Report, EngineStatus, Tab } from "./AppParts";
+import ForecastMonitor from "./ForecastMonitor";
 
 const HotspotMap = lazy(() => import("./HotspotMap"));
 const TrendChart = lazy(() => import("./TrendChart"));
@@ -319,14 +320,16 @@ export default function App() {
         {(msg || busy) && <div role="status" className={panel}>{busy ? `Working: ${busy}… ` : ""}{msg}</div>}
 
         {tab === "overview" && <>
+          <ForecastMonitor adminToken={adminToken} />
+          <section className={panel}><h2 className="text-lg">Uploaded incident analytics</h2><p className="text-sm text-slate-400">Separate from the public feed and D1 forecast engine. {summary?.total ? "Counts below describe this uploaded dataset." : "No incident records loaded here; the values do not represent zero crimes in the world."}</p></section>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            <StarCard label="Reported incidents" value={summary ? fmtNum(summary.total) : "—"} />
-            <StarCard label="Countries" value={summary ? fmtNum(summary.countries) : "—"} />
-            <StarCard label="Areas" value={summary ? fmtNum(summary.areas) : "—"} />
+            <StarCard label="Uploaded incidents" value={summary?.total ? fmtNum(summary.total) : "No data"} />
+            <StarCard label="Countries in dataset" value={summary?.total ? fmtNum(summary.countries) : "—"} />
+            <StarCard label="Areas in dataset" value={summary?.total ? fmtNum(summary.areas) : "—"} />
             <StarCard label="Years covered" value={coverageYears} sub={`${shortDate(summary?.min_datetime)} – ${shortDate(summary?.max_datetime)}`} />
             <StarCard label="Sources" value={summary ? fmtNum(summary.sources) : "—"} />
             <StarCard label="Statistical records" value={summary ? fmtNum(summary.statistics) : "—"} />
-            <StarCard label="Forecast rows" value={fmtNum(predictions.length)} />
+            <StarCard label="Daily forecast rows" value={predictions.length ? fmtNum(predictions.length) : "Not issued"} />
             <StarCard label="Quality checks" value={report ? fmtNum(report.mismatch_checks) : "—"} sub={report?.status} />
           </div>
           <section className={panel}><h2 className="text-lg mb-3">Reported incidents over time</h2>

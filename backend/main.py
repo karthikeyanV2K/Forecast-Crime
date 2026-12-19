@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
+from typing import Literal
 import pandas as pd
 from datetime import datetime, timezone, timedelta
 
@@ -370,7 +371,12 @@ def latest_news(city: str = "", limit: int = 10):
 
 @app.get("/api/news/verifications")
 def news_verifications(limit: int = 100):
-    return {"verifications": db.get_news_verifications(limit=limit)}
+    # Historical "verified" flags meant articles were found, not that
+    # official incidents confirmed a prediction.
+    return {"verifications": [
+        {**row, "related_articles_found": bool(row.get("article_count")), "verified": False}
+        for row in db.get_news_verifications(limit=limit)
+    ]}
 
 
 # ---------------- live map data ----------------
@@ -466,11 +472,11 @@ def hourly_dashboard():
 
 
 @app.post("/api/hourly/refresh", status_code=202)
-def manual_hourly_refresh():
+def manual_hourly_refresh(scope: Literal["cities", "all"] = "cities"):
     """Explicit admin request only; no cron or startup task."""
     import d1_storage
     try:
-        if not d1_storage.start_job():
+        if not d1_storage.start_job(include_atlas=scope == "all"):
             return JSONResponse({"error": "Refresh already running"}, status_code=409)
     except d1_storage.StorageError:
         return JSONResponse({"error": "Durable storage is not configured"}, status_code=503)
@@ -508,7 +514,7 @@ def hourly_results(view: str):
         data["stale"] = now - pd.Timestamp(data["latest_dispatch"]) > pd.Timedelta(minutes=45)
         data["expired"] = now >= pd.Timestamp(data["forecast"]["target"])
         return data
-    if view not in ("latest", "verified", "backtest", "issued", "headlines", "regions"):
+    if view not in ("latest", "verified", "backtest", "issued", "headlines", "regions", "observed"):
         return JSONResponse({"error": "Unknown hourly view"}, status_code=404)
     path = ROOT / (view + ".json")
     if not path.exists():

@@ -108,3 +108,33 @@ def test_refresh_attempts_both_cities_without_overwriting_failed_city(monkeypatc
     monkeypatch.setattr(store, "refresh_city", refresh_city)
     assert store.refresh() == {"sf": "ValueError", "chicago": "saved_and_verified"}
     assert attempted == ["sf", "chicago"]
+
+
+def test_full_refresh_attempts_independent_atlas_views(monkeypatch):
+    monkeypatch.setattr(store, "Storage", lambda: Mock())
+    attempted = []
+    progress = []
+    def collect(_client, name):
+        attempted.append(name)
+        if name == "headlines":
+            raise ValueError("feed unavailable")
+    monkeypatch.setattr(store, "refresh_city", collect)
+    monkeypatch.setattr(store, "refresh_atlas", collect)
+    result = store.refresh(include_atlas=True, progress=lambda name, prev: progress.append((name, prev)))
+    assert attempted == ["sf", "chicago", "headlines", "observed", "regions"]
+    assert result["sf"] == result["chicago"] == result["observed"] == result["regions"] == "saved_and_verified"
+    assert result["headlines"] == "ValueError"
+    assert progress[-1][1]["observed"] == "saved_and_verified"
+
+
+def test_snapshot_integrity_and_absence(client, monkeypatch):
+    value = {"fetched_at": "2026-12-18T00:00:00+00:00", "sources": {}}
+    payload = json.dumps(value)
+    digest = hashlib.sha256(payload.encode()).hexdigest()
+    request = Mock(side_effect=[{"snapshot": None}, {"snapshot": {"payload": payload, "sha256": digest}},
+                                {"snapshot": {"payload": payload, "sha256": "invalid"}}])
+    monkeypatch.setattr(client, "request", request)
+    assert client.snapshot("regions") is None
+    assert client.snapshot("observed") == value
+    with pytest.raises(store.StorageError, match="integrity"):
+        client.snapshot("headlines")
