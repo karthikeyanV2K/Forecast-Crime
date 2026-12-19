@@ -16,7 +16,7 @@ type Regions = { fetched_at: string; target: string; through: string; areas: Rec
 type Views = { latest: Chicago; sf: SF; verified: Compared[]; headlines: Headlines; regions: Regions; observed: ObservationSnapshot };
 type Key = keyof Views;
 type Read = { [K in Key]?: { value?: Views[K]; error?: string } };
-type Job = { state: string; current?: string; sources?: Record<string, string>; cities?: Record<string, string>; error?: string; finished_at?: string };
+type Job = { state: string; trigger?: "scheduled" | "manual"; current?: string; sources?: Record<string, string>; cities?: Record<string, string>; error?: string; finished_at?: string };
 const keys: Key[] = ["latest", "sf", "verified", "headlines", "regions", "observed"];
 const names: Record<string, string> = { latest: "Chicago", sf: "San Francisco", chicago: "Chicago", verified: "Scoring", headlines: "Crime-related headlines", regions: "UK monthly areas", observed: "Official H3 map" };
 
@@ -155,7 +155,7 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
     </div>
     <div className={card}>
       <h3 className="font-semibold">Refresh and save to D1</h3>
-      <p className="text-sm text-slate-300 my-2">Unlock using the existing admin token above. One refresh does not require an upload, and never deletes earlier forecast issuances.</p>
+      <p className="text-sm text-slate-300 my-2">Scheduled city refreshes use the server credential, not your browser or an upload. Public readers need no token. Unlock only for manual maintenance or refresh.</p>
       <p className="text-xs text-slate-400">Manual retention keeps the latest view, preserves official comparison revisions, and prunes eligible caches older than 7 days (news: 3 days).</p>
       <div className="flex flex-wrap gap-2">
         <button className={btn} disabled={busy || running} onClick={() => run("all")}>Refresh all public data</button>
@@ -165,7 +165,7 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
         <button className={btn} onClick={() => { void load(); void loadStatus(); }}>Read saved data</button>
       </div>
       <div className="mt-3 text-sm space-y-1" role="status">
-        <p className="font-medium">Refresh: {job ? stateName(job.state) : "Unknown"}{job?.current ? ` · ${names[job.current] || job.current}` : ""}</p>
+        <p className="font-medium">Refresh: {job ? stateName(job.state) : "Unknown"}{job?.trigger ? ` · ${job.trigger}` : ""}{job?.current ? ` · ${names[job.current] || job.current}` : ""}</p>
         {Object.entries(job?.sources || job?.cities || {}).map(([key, value]) => <p key={key} className={value === "saved_and_verified" ? "text-emerald-300" : "text-amber-300"}>{names[key] || key}: {stateName(value)}</p>)}
         {(jobError || job?.error) && <p className="text-amber-300">{jobError || job?.error}</p>}
         {message && <p className="text-sky-200">{message}</p>}
@@ -189,7 +189,7 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
       <h3 className="font-semibold">Forecast versus published reports</h3>
       <p className="text-sm text-slate-300">Compare the saved forecast for an hour against later official incident counts. Missing outcomes remain pending; headlines never verify a model.</p>
       <div className="grid sm:grid-cols-2 gap-3 mt-3 text-sm">
-        <div><p className="font-semibold">Chicago</p>{comparison ? <><p>{shortDate(comparison.target_hour)} CT</p><p>Expected {displayed(comparison.expected_incidents)} · Reported {fmtNum(comparison.observed)} · Absolute error {displayed(comparison.absolute_error)}</p><p>{fmtNum(reads.verified?.value?.length)} scored hours</p></> : <p className="text-amber-200">{reads.verified?.error ? readError(reads.verified) : "Pending published comparisons"}</p>}</div>
+        <div><p className="font-semibold">Chicago</p>{comparison ? <><p>{shortDate(comparison.target_hour)} CT</p><p>Expected {displayed(comparison.expected_incidents)} · Reported {fmtNum(comparison.observed)} · Absolute error {displayed(comparison.absolute_error)}</p><p>{fmtNum(reads.verified?.value?.length)} recent scored hours</p></> : <p className="text-amber-200">{reads.verified?.error ? readError(reads.verified) : "Pending published comparisons"}</p>}</div>
         <div><p className="font-semibold">San Francisco</p>{sfComparison ? <><p>{shortDate(sfComparison.target)} PT</p><p>Expected {displayed(sfComparison.with_dispatch)} · Reported {fmtNum(sfComparison.observed)}</p><p>{fmtNum(s?.prospective?.hours)} scored hours · MAE {displayed(s?.prospective?.mean_absolute_error?.with_dispatch)}</p></> : <p className="text-amber-200">Pending published comparisons</p>}</div>
       </div>
     </div>

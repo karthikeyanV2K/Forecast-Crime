@@ -263,3 +263,23 @@ test("retention refuses hash corruption and rolls back evidence if pruning fails
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_snapshot").get().n, before);
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_score").get().n, 0);
 });
+
+test("durable refresh status rejects anonymous and arbitrary data, preserves newer run", async () => {
+  const { call } = fixture();
+  await call("/api/storage/init", "POST", {});
+  const iso = ms => new Date(ms).toISOString().replace("Z", "+00:00");
+  const now = Date.now();
+  const first = {state:"running",started_at:iso(now-30*60000),trigger:"scheduled",slot:123,sources:{},current:"sf"};
+  assert.equal((await call("/api/storage/job-status","POST",first,false)).status,401);
+  assert.equal((await call("/api/storage/job-status","POST",{...first,secret:"forbidden"})).status,400);
+  assert.equal((await call("/api/storage/job-status","POST",first)).status,200);
+  assert.equal((await (await call("/api/hourly/refresh-status","GET",undefined,false)).json()).state,"interrupted");
+  const newer = {...first,started_at:iso(now-60000),slot:124};
+  await call("/api/storage/job-status","POST",newer);
+  await call("/api/storage/job-status","POST",{...first,state:"failed",finished_at:iso(now)});
+  assert.deepEqual(await (await call("/api/hourly/refresh-status","GET",undefined,false)).json(),newer);
+  const done = {...newer,state:"complete",finished_at:iso(now),sources:{sf:"saved_and_verified",chicago:"saved_and_verified"}};
+  await call("/api/storage/job-status","POST",done);
+  await call("/api/storage/job-status","POST",newer);
+  assert.deepEqual(await (await call("/api/hourly/refresh-status","GET",undefined,false)).json(),done);
+});

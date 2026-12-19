@@ -51,6 +51,9 @@ export const SCHEMA = [
     BEGIN SELECT RAISE(ABORT,'immutable receipt'); END`,
   `CREATE TRIGGER IF NOT EXISTS receipt_no_delete BEFORE DELETE ON retention_receipt
     BEGIN SELECT RAISE(ABORT,'immutable receipt'); END`,
+  `CREATE TABLE IF NOT EXISTS forecast_job_status (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    started_at TEXT NOT NULL, state TEXT NOT NULL, payload TEXT NOT NULL)`,
   // Atomically migrate the two v1 delete triggers. Never relax issuance
   // immutability; even a cache delete needs an old, non-current snapshot
   // and an evidence receipt from the same transaction.
@@ -260,6 +263,22 @@ async function maintain(db) {
 
 // Return null for paths outside the storage API or a dashboard view not yet
 // published to D1. The existing Render proxy then remains the fallback.
+const JOB_STATES = new Set(["running","complete","partial","failed"]);
+const JOB_SOURCES = new Set(["sf","chicago","headlines","observed","regions"]);
+function validJob(value) {
+  if (!object(value) || !JOB_STATES.has(value.state) || !object(value.sources) ||
+      Object.keys(value).some(key => !["state","started_at","finished_at","sources","current","trigger","slot"].includes(key))) return false;
+  if (!["manual","scheduled"].includes(value.trigger) ||
+      typeof value.started_at !== "string" || !/^\d{4}-\d{2}-\d{2}T[^ ]+\+00:00$/.test(value.started_at) ||
+      !Number.isFinite(Date.parse(value.started_at))) return false;
+  if (value.trigger === "scheduled" && (!Number.isSafeInteger(value.slot) || value.slot < 0)) return false;
+  if (Object.entries(value.sources).some(([name,status]) => !JOB_SOURCES.has(name) || !["saved_and_verified","failed"].includes(status))) return false;
+  if (value.current !== undefined && !JOB_SOURCES.has(value.current)) return false;
+  if (value.state !== "running" && (typeof value.finished_at !== "string" || !Number.isFinite(Date.parse(value.finished_at)) ||
+      Date.parse(value.finished_at) < Date.parse(value.started_at))) return false;
+  return true;
+}
+
 export async function storageResponse(request, env) {
   const url = new URL(request.url), path = url.pathname;
   if (path === "/api/storage" || path.startsWith("/api/storage/")) {
@@ -279,6 +298,17 @@ export async function storageResponse(request, env) {
         return json({ initialized: true, archives: row.archives, score_revisions: row.score_revisions,
           database_bytes: Number.isFinite(check.meta?.size_after) ? check.meta.size_after : null });
       }
+      if (path === "/api/storage/job-status" && request.method === "POST") {
+        let value;
+        try { value = await readBody(request); } catch { return json({error:"Invalid status"},400); }
+        if (!validJob(value) || encoder.encode(serialize(value)).length > 2048) return json({error:"Invalid status"},400);
+        await db.prepare(`INSERT INTO forecast_job_status(singleton,started_at,state,payload) VALUES(1,?,?,?)
+          ON CONFLICT(singleton) DO UPDATE SET started_at=excluded.started_at,state=excluded.state,payload=excluded.payload
+          WHERE excluded.started_at>forecast_job_status.started_at
+            OR (excluded.started_at=forecast_job_status.started_at AND forecast_job_status.state='running')`)
+          .bind(value.started_at,value.state,serialize(value)).run();
+        return json({saved:true});
+      }
       if (path === "/api/storage/maintenance" && request.method === "POST") return await maintain(db);
       if (path === "/api/storage/scores" && request.method === "GET") {
         const city = url.searchParams.get("city"), after = Number(url.searchParams.get("after") || "0");
@@ -288,7 +318,7 @@ export async function storageResponse(request, env) {
       }
       if (path === "/api/storage/view" && request.method === "GET") {
         const view = url.searchParams.get("view");
-        if (!ATLAS_VIEWS.has(view)) return json({ error: "Invalid snapshot view" }, 400);
+        if (!ATLAS_VIEWS.has(view) && view !== "backtest") return json({ error: "Invalid snapshot view" }, 400);
         const row = await db.prepare("SELECT p.payload, s.sha256 FROM forecast_snapshot s JOIN forecast_payload p ON s.sha256=p.sha256 WHERE s.view=? ORDER BY s.rank_key DESC, s.id DESC LIMIT 1").bind(view).first();
         if (row && await digest(row.payload) !== row.sha256) return json({ error: "Snapshot integrity check failed" }, 503);
         return json({ snapshot: row || null });
@@ -312,6 +342,19 @@ export async function storageResponse(request, env) {
       if (String(error).includes("immutable issuance")) return json({ error: "Conflicting immutable issuance" }, 409);
       return json({ error: "Storage operation failed" }, 503);
     }
+  }
+  if (path === "/api/hourly/refresh-status" && request.method === "GET" && env.FORECAST_DB) {
+    try {
+      const row = await env.FORECAST_DB.prepare("SELECT payload FROM forecast_job_status WHERE singleton=1").first();
+      if (row) {
+        const value = JSON.parse(row.payload);
+        if (!validJob(value)) return json({error:"Invalid saved status"},503);
+        if (value.state === "running" && Date.now()-Date.parse(value.started_at)>20*60*1000)
+          return json({...value,state:"interrupted"});
+        return json(value);
+      }
+    } catch { /* old or unavailable database: use Render's in-memory status */ }
+    return null;
   }
   const view = path.startsWith("/api/hourly/") ? path.slice("/api/hourly/".length) : "";
   if (!VIEWS.has(view) || !["GET", "HEAD"].includes(request.method) || !env.FORECAST_DB) return null;

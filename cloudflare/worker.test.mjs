@@ -61,3 +61,30 @@ test("returns a controlled error when Render is unavailable", async () => {
   assert.equal(response.status, 502);
   assert.deepEqual(await response.json(), { error: "Forecast backend temporarily unavailable" });
 });
+
+test("cron signs only the fixed Render schedule route; no public invocation", async () => {
+  const { createHmac } = await import("node:crypto");
+  const secret = "fixture".repeat(6);
+  const at = Date.parse("2026-12-19T01:07:00Z");
+  let calls = 0;
+  const worker = createWorker(async (target, init) => {
+    calls++;
+    const scope = target.searchParams.get("scope");
+    assert.equal(target.href, "https://forecast-crime.onrender.com/api/internal/forecast-refresh?scope=" + scope);
+    assert.equal(init.method, "POST");
+    assert.equal(init.redirect, "manual");
+    const stamp = init.headers["x-forecast-scheduled-at"];
+    assert.equal(init.headers.authorization, "Forecast-Schedule " + createHmac("sha256", secret)
+      .update(`forecast-cron-v1\n${stamp}\n${scope}`).digest("hex"));
+    assert.notEqual(init.headers.authorization.includes(secret), true);
+    assert.equal(scope, calls === 1 ? "all" : "cities");
+    return new Response(null, { status: calls === 1 ? 202 : 409 });
+  });
+  assert.equal((await worker.fetch(new Request(SITE + "/api/internal/forecast-refresh", { method: "POST" }), env)).status, 404);
+  await assert.rejects(worker.scheduled({ scheduledTime: at }, env), /not configured/);
+  await worker.scheduled({ scheduledTime: at }, { FORECAST_STORAGE_TOKEN: secret });
+  await worker.scheduled({ scheduledTime: at + 3600000 }, { FORECAST_STORAGE_TOKEN: secret });
+  assert.equal(calls, 2);
+  const failure = createWorker(async () => new Response(null, { status: 503 }));
+  await assert.rejects(failure.scheduled({scheduledTime: at}, {FORECAST_STORAGE_TOKEN: secret}), /503/);
+});

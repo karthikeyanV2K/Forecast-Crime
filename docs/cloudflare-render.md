@@ -55,7 +55,7 @@ Manual deployment order for this security release: deploy Render first
 (this closes legacy anonymous raw-data reads), then the Worker with the
 matching frontend and D1 migration. Do not enable automatic deploys.
 Until both deployments finish, an older frontend may not have the unlock
-controls. The Worker has no cron triggers, public SQL endpoint, or archive
+controls. The Worker has signed cron triggers, but no public SQL endpoint or archive
 delete API. All storage operations require the storage token. The
 database stores immutable issuance rows keyed by city and target hour,
 deduplicated snapshot payloads, and guarded version records. Exact
@@ -82,7 +82,9 @@ in that client, not a URL parameter:
   official H3 observation samples and selected UK monthly estimates.
   Use `scope=cities` (the default) for just Chicago and San Francisco.
   The free Render process can sleep or restart during work: retry a failed or
-  interrupted run. It does not automatically schedule forecasts.
+  interrupted run. After manual deployment the Worker also requests a refresh
+  at minute 7 and 17 UTC each hour; the second attempt retries failed/partial
+  work, or skips a running/completed job in the same process.
 * `python -m backend.d1_storage refresh --atlas` is the equivalent all-sources
   manual CLI. Omit `--atlas` for the two hourly city forecasts only.
 * `python -m backend.d1_storage import-state /path/to/authorized-state.json`
@@ -101,7 +103,40 @@ still apply; the service returns errors rather than deleting old issuances
 to free space. Earlier results remain in D1 across Render restarts. The
 Render filesystem is only a working cache.
 
-### First refresh from a phone
+### Unattended refresh (after manual deployment)
+
+The Worker uses the existing storage secret to sign a time-limited server-to-server
+request to one dedicated Render route. The secret is never returned to the public
+browser; anonymous callers cannot invoke this route or supply arbitrary SQL.
+No additional Cloudflare account token is needed. Both cities are attempted
+hourly; the 01 UTC run also refreshes the bounded atlas, headlines and UK monthly
+views. The status is stored in D1 so readers can see progress without waking
+Render. Acceptance is not proof of success: check the stored source results.
+Free Render can restart and provider requests can fail. An interrupted run
+does not erase previously issued forecasts.
+
+D1 Free is limited to 500 MB per individual database (5 GB across the account
+as of December 2026). Keep immutable aggregate forecasts and scores instead of
+raw worldwide incidents. No universal 30-year street/ZIP-level crime dataset
+exists: source dates and granularity vary. Add independently validated regional
+feeds, aggregate by supported geography and time, and budget storage before
+expansion. Never substitute news events or missing records for police counts.
+No paid external storage or public anonymous writes are enabled. Chicago's
+current comparison view is capped at 720 recent mature hours and its 42-day
+replay is reused until the feed cutoff or reporting lag changes. Earlier
+immutable issuance and comparison/replay snapshots are retained. These bounds
+reduce growth but do not promise indefinite retention in one 500 MB database:
+monitor usage and perform the existing evidence-preserving manual compaction
+before the database fills.
+
+Both pilots now retain raw and adjusted estimates on new issuances. A bounded
+bias correction is learned only from mature verified hours with enough evidence
+(at least 120 hours, including at least 48 chronological holdout hours).
+The correction is accepted only if holdout MAE improves by at least 3%;
+otherwise the raw estimate is issued. Old issuances are never rewritten,
+and holdout improvement is not a guarantee of future accuracy.
+
+### Optional manual refresh from a phone
 
 Once both services are manually deployed, open the public dashboard's
 Overview tab. Enter the existing **Render admin token** in the admin field

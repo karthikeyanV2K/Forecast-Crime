@@ -1,4 +1,4 @@
-import os, sys, io, json, time, secrets, threading
+import os, sys, io, json, time, secrets, threading, hashlib, hmac
 sys.path.insert(0, os.path.dirname(__file__))
 
 from fastapi import FastAPI, UploadFile, File, Form, Query, Body, Request, HTTPException
@@ -35,6 +35,25 @@ async def protect_workspace(request: Request, call_next):
     private = path.startswith("/api/") and path not in PUBLIC_API_READS
     protected = request.method not in {"GET", "HEAD", "OPTIONS"} or (private and request.method != "OPTIONS")
     if protected:
+        # The scheduler has one narrow, signed capability. It does not grant
+        # administrator access, storage access, or access to uploaded data.
+        if request.method == "POST" and request.url.path == "/api/internal/forecast-refresh":
+            token = os.environ.get("FORECAST_STORAGE_TOKEN", "")
+            if len(token) < 32:
+                return JSONResponse({"detail": "Scheduled refresh is not configured"}, status_code=503)
+            at = request.headers.get("x-forecast-scheduled-at", "")
+            scope = request.query_params.get("scope", "cities")
+            supplied = request.headers.get("authorization", "")
+            if not at.isascii() or not at.isdigit() or len(at) != 10 or scope not in ("cities", "all"):
+                return JSONResponse({"detail": "Invalid scheduled refresh"}, status_code=401)
+            if abs(time.time() - int(at)) > 900:
+                return JSONResponse({"detail": "Expired scheduled refresh"}, status_code=401)
+            signature = hmac.new(token.encode(), f"forecast-cron-v1\n{at}\n{scope}".encode(), hashlib.sha256).hexdigest()
+            if not secrets.compare_digest(supplied.encode(), ("Forecast-Schedule " + signature).encode()):
+                return JSONResponse({"detail": "Scheduled authorization required"}, status_code=401)
+            response = await call_next(request)
+            response.headers["Cache-Control"] = "no-store"
+            return response
         token = os.environ.get("FORECAST_ADMIN_TOKEN", "")
         if len(token) < 32:
             return JSONResponse({"detail": "Admin access is disabled until a server token is configured"}, status_code=503, headers={"Cache-Control": "no-store"})
@@ -518,6 +537,19 @@ def manual_hourly_refresh(scope: Literal["cities", "all"] = "cities"):
     try:
         if not d1_storage.start_job(include_atlas=scope == "all"):
             return JSONResponse({"error": "Refresh already running"}, status_code=409)
+    except d1_storage.StorageError:
+        return JSONResponse({"error": "Durable storage is not configured"}, status_code=503)
+    return {"state": "accepted"}
+
+
+@app.post("/api/internal/forecast-refresh", status_code=202)
+def scheduled_hourly_refresh(request: Request, scope: Literal["cities", "all"] = "cities"):
+    """Only the signed Worker cron can call this exact route."""
+    import d1_storage
+    slot = int(request.headers["x-forecast-scheduled-at"]) // 3600
+    try:
+        if not d1_storage.start_scheduled_job(slot, include_atlas=scope == "all"):
+            return JSONResponse({"state": "already_running_or_accepted"}, status_code=409)
     except d1_storage.StorageError:
         return JSONResponse({"error": "Durable storage is not configured"}, status_code=503)
     return {"state": "accepted"}
