@@ -4,6 +4,7 @@
   "compatibility_date": "2026-12-16",
   "workers_dev": true,
   "observability": { "enabled": true },
+  "triggers": { "crons": ["7,17 * * * *"] },
   "d1_databases": [{
     "binding": "FORECAST_DB",
     "database_name": "forecast-crime",

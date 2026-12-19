@@ -1,7 +1,7 @@
-import os, sys, io, json, time, secrets
+import os, sys, io, json, time, secrets, threading, hashlib, hmac
 sys.path.insert(0, os.path.dirname(__file__))
 
-from fastapi import FastAPI, UploadFile, File, Form, Query, Body, Request
+from fastapi import FastAPI, UploadFile, File, Form, Query, Body, Request, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
@@ -24,25 +24,55 @@ from ingest import registry
 
 app = FastAPI(title="Crime Incident Forecast & Verification Engine")
 
+PUBLIC_API_READS = {"/api/health", "/api/hourly/refresh-status",
+    *("/api/hourly/" + name for name in ("latest", "sf", "verified", "backtest", "issued", "headlines", "regions", "observed"))}
+
 @app.middleware("http")
-async def protect_mutations(request: Request, call_next):
-    # Fail closed on every unsafe HTTP method, including future API routes.
-    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+async def protect_workspace(request: Request, call_next):
+    # New API reads default to private. Only the reviewed public aggregate
+    # endpoints are anonymous; uploaded records and derived analytics never are.
+    path = request.url.path.rstrip("/")
+    private = path.startswith("/api/") and path not in PUBLIC_API_READS
+    protected = request.method not in {"GET", "HEAD", "OPTIONS"} or (private and request.method != "OPTIONS")
+    if protected:
+        # The scheduler has one narrow, signed capability. It does not grant
+        # administrator access, storage access, or access to uploaded data.
+        if request.method == "POST" and request.url.path == "/api/internal/forecast-refresh":
+            token = os.environ.get("FORECAST_STORAGE_TOKEN", "")
+            if len(token) < 32:
+                return JSONResponse({"detail": "Scheduled refresh is not configured"}, status_code=503)
+            at = request.headers.get("x-forecast-scheduled-at", "")
+            scope = request.query_params.get("scope", "cities")
+            supplied = request.headers.get("authorization", "")
+            if not at.isascii() or not at.isdigit() or len(at) != 10 or scope not in ("cities", "all"):
+                return JSONResponse({"detail": "Invalid scheduled refresh"}, status_code=401)
+            if abs(time.time() - int(at)) > 900:
+                return JSONResponse({"detail": "Expired scheduled refresh"}, status_code=401)
+            signature = hmac.new(token.encode(), f"forecast-cron-v1\n{at}\n{scope}".encode(), hashlib.sha256).hexdigest()
+            if not secrets.compare_digest(supplied.encode(), ("Forecast-Schedule " + signature).encode()):
+                return JSONResponse({"detail": "Scheduled authorization required"}, status_code=401)
+            response = await call_next(request)
+            response.headers["Cache-Control"] = "no-store"
+            return response
         token = os.environ.get("FORECAST_ADMIN_TOKEN", "")
         if len(token) < 32:
-            return JSONResponse({"detail": "Admin writes are disabled until a server token is configured"}, status_code=503)
+            return JSONResponse({"detail": "Admin access is disabled until a server token is configured"}, status_code=503, headers={"Cache-Control": "no-store"})
         supplied = request.headers.get("authorization", "")
         if not secrets.compare_digest(supplied.encode(), ("Bearer " + token).encode()):
             return JSONResponse({"detail": "Admin authorization required"}, status_code=401,
-                                headers={"WWW-Authenticate": "Bearer"})
-    return await call_next(request)
+                                headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"})
+    response = await call_next(request)
+    if protected:
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 # Same-origin is the default; explicitly configure trusted cross-origin clients.
 origins = [o.strip() for o in os.environ.get("FORECAST_ALLOWED_ORIGINS", "").split(",")
            if o.strip() and o.strip() != "*"]
 app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=False,
-                   allow_methods=["GET", "POST", "OPTIONS"], allow_headers=["Authorization", "Content-Type"])
+                   allow_methods=["GET", "POST", "OPTIONS"], allow_headers=["Authorization", "Content-Type"],
+                   expose_headers=["X-Total-Count", "X-Truncated", "X-Next-Offset", "X-Page-Count"])
 
 
 class ForecastReq(BaseModel):
@@ -131,28 +161,47 @@ def _get_latest_predictions():
 
 @app.get("/api/health")
 def health():
-    cov = db.data_coverage()
-    return {"status": "ok", "incidents": cov["total"], "statistics": cov["statistics"]}
+    return {"status": "ok"}
 
 
-# Public GET routes are unauthenticated, so every page size is capped.
+@app.get("/api/admin/session")
+def admin_session():
+    return {"authorized": True}
+
+
+# Bounds also apply to authenticated reads on the free Render instance.
 MAX_PAGE = 5000
-MAX_EXPORT = 100000
+MAX_EXPORT = 5000
+MAX_OFFSET = 10_000_000
+DEFAULT_EXPORT = 1000
+EXPORT_COLS = ["id", "datetime", "lat", "lon", "area", "incident_type", "crime_category", "cause_primary", "severity", "rarity_tier", "source"]
+
+
+def incident_page(limit, offset, columns=None, **filters):
+    try:
+        rows, total = db.query_incident_page(limit=limit, offset=offset, columns=columns, **filters)
+    except db.IncidentPageTooLarge as exc:
+        raise HTTPException(413, str(exc)) from None
+    next_offset = offset + len(rows)
+    truncated = next_offset < total
+    return {"incidents": rows, "total": total, "offset": offset, "truncated": truncated,
+            "next_offset": next_offset if truncated else None}
 
 
 @app.get("/api/incidents")
-def get_incidents(limit: int = Query(500, ge=1, le=MAX_PAGE), offset: int = Query(0, ge=0),
+def get_incidents(limit: int = Query(500, ge=1, le=MAX_PAGE), offset: int = Query(0, ge=0, le=MAX_OFFSET),
                   area: str = None, category: str = None, source: str = None,
                   event_type: str = None, rarity: str = None):
-    rows = db.query_incidents(limit=limit, offset=offset, area=area, crime_category=category,
-                              source=source, event_type=event_type, rarity_tier=rarity)
-    return {"incidents": rows, "total": db.count_incidents()}
+    return incident_page(limit, offset, area=area, crime_category=category,
+                         source=source, event_type=event_type, rarity_tier=rarity)
 
 
 @app.post("/api/incidents/upload")
 async def upload_csv(file: UploadFile = File(...)):
     from ingest.csv_connector import CsvConnector
-    content = await file.read()
+    content = await file.read(5_000_001)
+    if len(content) > 5_000_000:
+        raise HTTPException(413, "CSV uploads are limited to 5 MB per file")
     res = CsvConnector().run(content=content)
     try:
         rarity.apply_rarity_to_db("area")
@@ -386,17 +435,21 @@ def map_incidents(limit: int = Query(400, ge=1, le=MAX_PAGE), days: int = Query(
 # ---------------- data quality / recovery / engine status ----------------
 
 _report_cache = {"ts": 0.0, "data": None}
+_report_lock = threading.Lock()
 
 
 @app.get("/api/quality/report")
 def quality_report(force: bool = False):
-    now = time.time()
-    if not force and _report_cache["data"] is not None and now - _report_cache["ts"] < 20:
-        return _report_cache["data"]
-    data = quality.run_checks()
-    _report_cache["ts"] = now
-    _report_cache["data"] = data
-    return data
+    # The force flag remains accepted for compatibility but cannot bypass
+    # the cooldown; concurrent callers share one calculation.
+    with _report_lock:
+        now = time.time()
+        if _report_cache["data"] is not None and now - _report_cache["ts"] < 20:
+            return _report_cache["data"]
+        data = quality.run_checks()
+        _report_cache["ts"] = time.time()
+        _report_cache["data"] = data
+        return data
 
 
 @app.post("/api/quality/repair")
@@ -438,28 +491,33 @@ def backfill_status():
 
 
 @app.get("/api/export/csv")
-def export_csv(limit: int = Query(50000, ge=1, le=MAX_EXPORT), offset: int = Query(0, ge=0)):
+def export_csv(limit: int = Query(DEFAULT_EXPORT, ge=1, le=MAX_EXPORT), offset: int = Query(0, ge=0, le=MAX_OFFSET)):
     import csv, io
-    total = db.count_incidents()
-    rows = db.all_incidents(limit=limit, offset=offset)
+    page = incident_page(limit, offset, columns=EXPORT_COLS)
     buf = io.StringIO()
-    cols = ["id", "datetime", "lat", "lon", "area", "incident_type", "crime_category", "cause_primary", "severity", "rarity_tier", "source"]
-    w = csv.DictWriter(buf, fieldnames=cols)
+    w = csv.DictWriter(buf, fieldnames=EXPORT_COLS)
     w.writeheader()
-    for r in rows:
-        w.writerow({c: r.get(c, "") for c in cols})
+    # Avoid evaluating uploaded strings as spreadsheet formulas. Numeric
+    # fields (including negative coordinates) remain numeric.
+    def cell(value):
+        if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+            return "'" + value
+        if isinstance(value, str) and value.startswith(("\t", "\r", "\n")):
+            return "'" + value
+        return value
+    for r in page["incidents"]:
+        w.writerow({c: cell(r.get(c, "")) for c in EXPORT_COLS})
     from fastapi.responses import Response
     return Response(content=buf.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": "attachment; filename=incidents.csv",
-                             "X-Total-Count": str(total), "X-Truncated": str(offset + len(rows) < total).lower()})
+                             "X-Total-Count": str(page["total"]), "X-Truncated": str(page["truncated"]).lower(),
+                             "X-Page-Count": str(len(page["incidents"])),
+                             "X-Next-Offset": str(page["next_offset"]) if page["next_offset"] is not None else ""})
 
 
 @app.get("/api/export/json")
-def export_json(limit: int = Query(20000, ge=1, le=MAX_EXPORT), offset: int = Query(0, ge=0)):
-    total = db.count_incidents()
-    rows = db.all_incidents(limit=limit, offset=offset)
-    return {"incidents": rows, "total": total, "offset": offset,
-            "truncated": offset + len(rows) < total}
+def export_json(limit: int = Query(DEFAULT_EXPORT, ge=1, le=MAX_EXPORT), offset: int = Query(0, ge=0, le=MAX_OFFSET)):
+    return incident_page(limit, offset)
 
 
 @app.get("/world.svg")
@@ -484,6 +542,19 @@ def manual_hourly_refresh(scope: Literal["cities", "all"] = "cities"):
     return {"state": "accepted"}
 
 
+@app.post("/api/internal/forecast-refresh", status_code=202)
+def scheduled_hourly_refresh(request: Request, scope: Literal["cities", "all"] = "cities"):
+    """Only the signed Worker cron can call this exact route."""
+    import d1_storage
+    slot = int(request.headers["x-forecast-scheduled-at"]) // 3600
+    try:
+        if not d1_storage.start_scheduled_job(slot, include_atlas=scope == "all"):
+            return JSONResponse({"state": "already_running_or_accepted"}, status_code=409)
+    except d1_storage.StorageError:
+        return JSONResponse({"error": "Durable storage is not configured"}, status_code=503)
+    return {"state": "accepted"}
+
+
 @app.post("/api/hourly/storage-check")
 def storage_check():
     """Authenticated connectivity check; initializes schema idempotently."""
@@ -492,6 +563,18 @@ def storage_check():
         client = d1_storage.Storage()
         client.init()
         return client.check()
+    except d1_storage.StorageError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
+
+
+@app.post("/api/hourly/maintenance")
+def storage_maintenance():
+    """Explicit admin maintenance, one expired derived snapshot per call."""
+    import d1_storage
+    if d1_storage.job_status().get("state") == "running":
+        return JSONResponse({"error": "Wait for the public refresh to finish"}, status_code=409)
+    try:
+        return d1_storage.Storage().maintain()
     except d1_storage.StorageError as exc:
         return JSONResponse({"error": str(exc)}, status_code=503)
 
@@ -537,7 +620,9 @@ if os.path.exists(FRONTEND_DIST):
 
     @app.get("/{full_path:path}")
     def spa(full_path: str):
-        f = os.path.join(FRONTEND_DIST, full_path)
+        f = os.path.realpath(os.path.join(FRONTEND_DIST, full_path))
+        if os.path.commonpath((os.path.realpath(FRONTEND_DIST), f)) != os.path.realpath(FRONTEND_DIST):
+            raise HTTPException(404, "Not found")
         if os.path.exists(f) and os.path.isfile(f):
             return FileResponse(f)
         return FileResponse(os.path.join(FRONTEND_DIST, "index.html"))

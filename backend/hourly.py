@@ -164,6 +164,28 @@ def save(path, obj):
     temp.replace(path)
 
 
+def calibrate(report, records, counts, target):
+    try:
+        from .calibration import fit
+    except ImportError:
+        from calibration import fit
+    pairs = []
+    for old in records:
+        hour = pd.Timestamp(old["target_hour"])
+        if hour <= target - pd.Timedelta(days=7, hours=1) and hour in counts.index:
+            # Use the pre-calibration prediction where available.
+            if "raw_expected_incidents" not in old and "calibration" in old:
+                continue
+            pairs.append((hour, old.get("raw_expected_incidents", old["expected_incidents"]),
+                          int(counts.loc[hour].sum())))
+    result = fit(pairs)
+    raw = report["expected_incidents"]
+    factor = result["factor"]
+    return {**report, "raw_expected_incidents": raw, "calibration": result,
+            "expected_incidents": round(raw * factor, 2),
+            "districts": {k: round(v * factor, 4) for k, v in report["districts"].items()}}
+
+
 def refresh():
     now = pd.Timestamp.now("UTC")
     target = (now.floor("h") + pd.Timedelta(hours=1)).tz_convert(ZONE).tz_localize(None)
@@ -176,6 +198,7 @@ def refresh():
     path = archive / target.strftime("%Y%m%d-%H.json")
     if not path.exists():
         report = make_report(counts, weather, target)
+        report = calibrate(report, [json.loads(p.read_text()) for p in sorted(archive.glob("*.json"))], counts, target)
         issued = pd.Timestamp.now("UTC")
         if issued >= target.tz_localize(ZONE).tz_convert("UTC"):
             raise ValueError("Target hour already started, refresh again")
@@ -190,9 +213,18 @@ def refresh():
         if compared["status"] != "pending":
             verified.append(compared)
     save(ROOT / "issued.json", issued_hours)
-    save(ROOT / "verified.json", verified)
+    # The dashboard is a rolling view, not the immutable issuance archive.
+    # Earlier comparison snapshots remain in D1 for scoring/retention.
+    save(ROOT / "verified.json", verified[-720:])
     lag = (target.normalize() - counts.index[-1].normalize()).days - 1
-    save(ROOT / "backtest.json", backtest(counts, weather, lag))
+    # A single replay per official data cutoff/lag avoids re-running a 42-day
+    # replay every hour. Keep earlier immutable replay snapshots in D1.
+    replay_path = ROOT / "backtest.json"
+    prior = None
+    if replay_path.exists():
+        prior = json.loads(replay_path.read_text())
+    if not prior or prior.get("last_day") != str(counts.index[-1].date()) or prior.get("gap_days") != lag:
+        save(replay_path, backtest(counts, weather, lag))
     save(ROOT / "latest.json", json.loads(path.read_text()))
     print((ROOT / "latest.json").read_text(), flush=True)
 

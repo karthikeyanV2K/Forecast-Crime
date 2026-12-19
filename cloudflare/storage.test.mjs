@@ -61,7 +61,7 @@ test("rejects missing, invalid or short storage credentials; no public SQL or de
   assert.equal((await call("/api/storage/init", "POST", {})).status, 200);
   assert.equal((await call("/api/storage/issuance", "DELETE")).status, 404);
   assert.equal((await call("/api/storage/sql", "POST", { sql: "DROP TABLE forecast_issuance" })).status, 404);
-  assert.deepEqual(await (await call("/api/storage/check")).json(), { initialized: true, archives: 0 });
+  assert.deepEqual(await (await call("/api/storage/check")).json(), { initialized: true, archives: 0, score_revisions: 0, database_bytes: null });
 });
 
 test("stores both cities, preserves ranking, deduplicates retries, exposes public views", async () => {
@@ -152,4 +152,134 @@ test("authenticates atlas restore and preserves the newest snapshot", async () =
   const stored = await (await call("/api/storage/view?view=observed")).json();
   assert.deepEqual(JSON.parse(stored.snapshot.payload), latest);
   assert.equal(stored.snapshot.sha256.length, 64);
+});
+
+// Age only isolated fixture rows. Production updates remain forbidden.
+function age(sql, condition) {
+  sql.exec("DROP TRIGGER snapshot_no_update");
+  sql.exec(`UPDATE forecast_snapshot SET created_at=datetime('now','-8 days') WHERE ${condition}`);
+  sql.exec("CREATE TRIGGER snapshot_no_update BEFORE UPDATE ON forecast_snapshot BEGIN SELECT RAISE(ABORT,'immutable snapshot'); END");
+}
+
+test("maintenance compacts old Chicago score revisions without deleting an issuance or latest view", async () => {
+  const { call, sql } = fixture();
+  await call("/api/storage/init", "POST", {});
+  const original = chicago("16");
+  const comparison = { ...original, status: "compared_with_published_counts", observed: 7, absolute_error: 1 };
+  for (const hour of ["16", "17", "18"]) {
+    const batch = chicagoBatch(hour);
+    batch.views.verified = [{ ...comparison, observed: hour === "17" ? 9 : 7 }];
+    assert.equal((await call("/api/storage/publish", "POST", batch)).status, 200);
+  }
+  age(sql, "rank_key<'2026-12-18T18:00:00'");
+  assert.equal((await call("/api/storage/maintenance", "POST", {}, false)).status, 401);
+  assert.throws(() => sql.exec("DELETE FROM forecast_snapshot WHERE view='verified'"), /immutable snapshot/);
+  const preserved = sql.prepare("SELECT sha256 FROM forecast_snapshot WHERE view='verified' ORDER BY rank_key DESC LIMIT 1").get().sha256;
+  let pruned = 0;
+  for (let i = 0; i < 12; i++) {
+    const r = await call("/api/storage/maintenance", "POST", {});
+    assert.equal(r.status, 200);
+    const value = await r.json();
+    pruned += value.pruned;
+    if (value.complete) break;
+  }
+  assert.equal(pruned, 6); // two latest, two verified, two issued; backtests remain.
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_issuance").get().n, 3);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_snapshot WHERE view='backtest'").get().n, 3);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_snapshot WHERE view='verified'").get().n, 1);
+  assert.equal(sql.prepare("SELECT sha256 FROM forecast_snapshot WHERE view='verified'").get().sha256, preserved);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_score").get().n, 2);
+  assert.equal((await call("/api/storage/scores?city=chicago", "GET", undefined, false)).status, 401);
+  const page = await (await call("/api/storage/scores?city=chicago")).json();
+  assert.deepEqual(page.entries.map(r => JSON.parse(r.payload).observed).sort(), [7,9]);
+  assert.throws(() => sql.exec("DELETE FROM forecast_score"), /immutable score/);
+  assert.throws(() => sql.exec("DELETE FROM forecast_issuance"), /immutable issuance/);
+  // Same payload remains referenced by the newest verified snapshot.
+  assert.ok(sql.prepare("SELECT payload FROM forecast_payload WHERE sha256=?").get(preserved));
+  assert.deepEqual(await (await call("/api/hourly/verified", "GET", undefined, false)).json(), [comparison]);
+});
+
+test("SF comparisons survive snapshot pruning; corrupt or malformed evidence fails closed", async () => {
+  const { call, sql } = fixture();
+  await call("/api/storage/init", "POST", {});
+  const sample = { target: sf.target, observed: 4, calendar: 8, with_dispatch: 9 };
+  for (const fetched_at of ["2026-12-18T15:10:00", "2026-12-18T15:20:00"]) {
+    const batch = { archive: [sfEntry], views: { sf: { forecast: sf, fetched_at, latest_dispatch: sf.issued,
+      prospective: { hours: 1, comparisons: [sample] } } } };
+    assert.equal((await call("/api/storage/publish", "POST", batch)).status, 200);
+  }
+  age(sql, "view='sf'");
+  assert.equal((await call("/api/storage/maintenance", "POST", {})).status, 200);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_issuance").get().n, 1);
+  assert.deepEqual(JSON.parse(sql.prepare("SELECT payload FROM forecast_score WHERE city='sf'").get().payload), sample);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_snapshot WHERE view='sf'").get().n, 1);
+
+  // An old view with unknown score shape must remain in place.
+  const bad = { archive: [sfEntry], views: { sf: { forecast: sf, fetched_at: "2026-12-18T15:05:00", prospective: { hours: 1 } } } };
+  assert.equal((await call("/api/storage/publish", "POST", bad)).status, 200);
+  age(sql, "view='sf'");
+  assert.equal((await call("/api/storage/maintenance", "POST", {})).status, 409);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_snapshot WHERE view='sf'").get().n, 2);
+});
+
+test("retention migrates old triggers, keeps current atlas view, and removes only orphan payloads", async () => {
+  const { call, sql } = fixture();
+  await call("/api/storage/init", "POST", {});
+  // Simulate v1 trigger definitions before an idempotent init.
+  sql.exec("DROP TRIGGER snapshot_no_delete; DROP TRIGGER payload_no_delete;");
+  sql.exec("CREATE TRIGGER snapshot_no_delete BEFORE DELETE ON forecast_snapshot BEGIN SELECT RAISE(ABORT,'immutable snapshot'); END;");
+  sql.exec("CREATE TRIGGER payload_no_delete BEFORE DELETE ON forecast_payload BEGIN SELECT RAISE(ABORT,'immutable payload'); END;");
+  for (const fetched_at of ["2026-12-18T00:00:00Z", "2026-12-19T00:00:00Z"]) {
+    assert.equal((await call("/api/storage/publish", "POST", {archive: [], views: {observed: {fetched_at, sources: {}}}})).status, 200);
+  }
+  age(sql, "view='observed'");
+  await call("/api/storage/init", "POST", {});
+  await call("/api/storage/init", "POST", {});
+  assert.equal((await call("/api/storage/maintenance", "POST", {})).status, 200);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_payload").get().n, 1);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM retention_receipt").get().n, 1);
+  assert.equal((await (await call("/api/hourly/observed", "GET", undefined, false)).json()).fetched_at, "2026-12-19T00:00:00Z");
+  assert.deepEqual(await (await call("/api/storage/maintenance", "POST", {})).json(), {pruned: 0, score_rows: 0, complete: true});
+});
+
+test("retention refuses hash corruption and rolls back evidence if pruning fails", async () => {
+  const { call, sql } = fixture();
+  await call("/api/storage/init", "POST", {});
+  for (const hour of ["16", "17"]) {
+    const batch = chicagoBatch(hour);
+    batch.views.verified = [{ ...chicago("16"), status: "compared_with_published_counts", observed: 7, absolute_error: 1 }];
+    assert.equal((await call("/api/storage/publish", "POST", batch)).status, 200);
+  }
+  age(sql, "view='verified'");
+  const before = sql.prepare("SELECT COUNT(*) AS n FROM forecast_snapshot").get().n;
+  sql.exec("CREATE TRIGGER test_fail_retention BEFORE DELETE ON forecast_snapshot BEGIN SELECT RAISE(ABORT,'fixture failure'); END");
+  assert.equal((await call("/api/storage/maintenance", "POST", {})).status, 503);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_snapshot").get().n, before);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_score").get().n, 0);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM retention_receipt").get().n, 0);
+  sql.exec("DROP TRIGGER test_fail_retention; DROP TRIGGER payload_no_update");
+  sql.exec("UPDATE forecast_payload SET payload='[]' WHERE sha256 IN (SELECT sha256 FROM forecast_snapshot WHERE view='verified')");
+  assert.equal((await call("/api/storage/maintenance", "POST", {})).status, 409);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_snapshot").get().n, before);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_score").get().n, 0);
+});
+
+test("durable refresh status rejects anonymous and arbitrary data, preserves newer run", async () => {
+  const { call } = fixture();
+  await call("/api/storage/init", "POST", {});
+  const iso = ms => new Date(ms).toISOString().replace("Z", "+00:00");
+  const now = Date.now();
+  const first = {state:"running",started_at:iso(now-30*60000),trigger:"scheduled",slot:123,sources:{},current:"sf"};
+  assert.equal((await call("/api/storage/job-status","POST",first,false)).status,401);
+  assert.equal((await call("/api/storage/job-status","POST",{...first,secret:"forbidden"})).status,400);
+  assert.equal((await call("/api/storage/job-status","POST",first)).status,200);
+  assert.equal((await (await call("/api/hourly/refresh-status","GET",undefined,false)).json()).state,"interrupted");
+  const newer = {...first,started_at:iso(now-60000),slot:124};
+  await call("/api/storage/job-status","POST",newer);
+  await call("/api/storage/job-status","POST",{...first,state:"failed",finished_at:iso(now)});
+  assert.deepEqual(await (await call("/api/hourly/refresh-status","GET",undefined,false)).json(),newer);
+  const done = {...newer,state:"complete",finished_at:iso(now),sources:{sf:"saved_and_verified",chicago:"saved_and_verified"}};
+  await call("/api/storage/job-status","POST",done);
+  await call("/api/storage/job-status","POST",newer);
+  assert.deepEqual(await (await call("/api/hourly/refresh-status","GET",undefined,false)).json(),done);
 });

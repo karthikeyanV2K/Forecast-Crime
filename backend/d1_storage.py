@@ -94,8 +94,22 @@ class Storage:
     def check(self):
         return self.request("GET", "/api/storage/check")
 
+    def save_job_status(self, status):
+        # Only fixed, public status fields cross the storage boundary.
+        result = self.request("POST", "/api/storage/job-status", status)
+        if result != {"saved": True}:
+            raise StorageError("Status readback failed")
+
+    def maintain(self):
+        result = self.request("POST", "/api/storage/maintenance", {})
+        if (not isinstance(result, dict) or result.get("pruned") not in (0, 1)
+                or not isinstance(result.get("complete"), bool)
+                or not isinstance(result.get("score_rows"), int) or result["score_rows"] < 0):
+            raise StorageError("Invalid retention acknowledgement")
+        return result
+
     def snapshot(self, view):
-        if view not in {"headlines", "regions", "observed"}:
+        if view not in {"headlines", "regions", "observed", "backtest"}:
             raise StorageError("Unsupported atlas view")
         response = self.request("GET", "/api/storage/view?" + urlencode({"view": view}))
         if "snapshot" not in response:
@@ -211,6 +225,9 @@ def refresh_city(client, city, root=ROOT):
             pending.append(entry(city, path.name, value))
     publish_archives(client, pending)
     if city == "chicago":
+        prior_replay = client.snapshot("backtest")
+        if prior_replay is not None:
+            hourly.save(root / PATHS["backtest"], prior_replay)
         hourly.refresh()
         names = ("latest", "verified", "backtest", "issued")
     else:
@@ -302,12 +319,42 @@ def job_status():
     return dict(_status)
 
 
-def start_job(include_atlas=False):
+_schedule_lock = threading.Lock()
+_last_scheduled_slot = None
+
+
+def start_scheduled_job(slot, include_atlas=False):
+    """Coalesce two cron attempts per UTC hour while preserving failed retries."""
+    global _last_scheduled_slot
+    with _schedule_lock:
+        if _last_scheduled_slot is not None and slot < _last_scheduled_slot:
+            return False
+        if slot == _last_scheduled_slot and job_status().get("state") not in ("partial", "failed"):
+            return False
+        accepted = start_job(include_atlas, scheduled_slot=slot)
+        if accepted:
+            _last_scheduled_slot = slot
+        return accepted
+
+
+def start_job(include_atlas=False, scheduled_slot=None):
     global _status
-    Storage()  # Fail closed if the Render secrets are absent.
+    status_client = Storage()  # Fail closed if the Render secrets are absent.
     if not _lock.acquire(blocking=False):
         return False
-    _status = {"state": "running", "started_at": datetime.now(timezone.utc).isoformat(), "sources": {}}
+    trigger = {"trigger": "manual"} if scheduled_slot is None else {"trigger": "scheduled", "slot": scheduled_slot}
+    _status = {"state": "running", "started_at": datetime.now(timezone.utc).isoformat(), "sources": {}, **trigger}
+
+    def persist():
+        public = {k: v for k, v in _status.items() if k in
+                  ("state", "started_at", "finished_at", "sources", "current", "trigger", "slot")}
+        public["sources"] = {k: "saved_and_verified" if v == "saved_and_verified" else "failed"
+                             for k, v in public.get("sources", {}).items()}
+        try:
+            status_client.save_job_status(public)
+        except StorageError:
+            # Old Worker or transient storage failure must not prevent ingestion.
+            pass
 
     def run():
         global _status
@@ -315,17 +362,22 @@ def start_job(include_atlas=False):
         try:
             def progress(name, result):
                 global _status
-                _status = {"state": "running", "started_at": started, "current": name, "sources": result}
+                _status = {"state": "running", "started_at": started, "current": name, "sources": result, **trigger}
+                persist()
 
             result = refresh(include_atlas=include_atlas, progress=progress)
             success = all(value == "saved_and_verified" for value in result.values())
             _status = {"state": "complete" if success else "partial" if any(v == "saved_and_verified" for v in result.values()) else "failed",
                        "cities": {k: v for k, v in result.items() if k in FOLDERS}, "sources": result,
-                       "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat()}
+                       "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(), **trigger}
         except Exception as exc:
-            _status = {"state": "failed", "error": str(exc) if isinstance(exc, StorageError) else type(exc).__name__}
+            _status = {"state": "failed", "error": str(exc) if isinstance(exc, StorageError) else type(exc).__name__,
+                       "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(), "sources": {}, **trigger}
         finally:
-            _lock.release()
+            try:
+                persist()
+            finally:
+                _lock.release()
 
     try:
         threading.Thread(target=run, daemon=True, name="forecast-manual-refresh").start()

@@ -16,8 +16,10 @@ TOKEN = "t" * 40
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "test.db"))
     monkeypatch.setenv("FORECAST_ADMIN_TOKEN", TOKEN)
+    monkeypatch.setattr(main, "_report_cache", {"ts": 0.0, "data": None})
     db.init_db()
-    return fastapi_testclient.TestClient(main.app, raise_server_exceptions=False)
+    return fastapi_testclient.TestClient(main.app, raise_server_exceptions=False,
+                                        headers={"Authorization": "Bearer " + TOKEN})
 
 
 def _insert(n, area="A", source="s1"):
@@ -46,8 +48,10 @@ def test_incidents_limit_is_capped_and_validated(client):
 def test_incident_filters_apply_before_paging(client):
     _insert(30, area="A")
     _insert(3, area="B")
-    rows = client.get("/api/incidents?limit=5&area=B").json()["incidents"]
+    page = client.get("/api/incidents?limit=5&area=B").json()
+    rows = page["incidents"]
     assert len(rows) == 3 and {r["area"] for r in rows} == {"B"}
+    assert page["total"] == 3 and page["next_offset"] is None
     assert len(client.get("/api/incidents?limit=5&source=s1").json()["incidents"]) == 5
 
 
@@ -85,6 +89,52 @@ def test_news_verification_preserves_bounds_and_distinguishes_related_articles(c
 
 
 def test_writes_still_require_admin_token(client):
-    assert client.post("/api/incidents/clear").status_code == 401
+    assert client.post("/api/incidents/clear", headers={"Authorization": ""}).status_code == 401
     assert client.post("/api/incidents/clear",
                        headers={"Authorization": "Bearer " + TOKEN}).status_code == 200
+
+
+def test_private_workspace_reads_are_denied_anonymously(client):
+    for path in ("/api/incidents", "/api/export/json", "/api/export/csv", "/api/map/incidents",
+                 "/api/quality/report?force=true", "/api/quality/status", "/api/analytics/summary",
+                 "/api/analytics/trends", "/api/alerts", "/api/forecasts/latest", "/api/jobs",
+                 "/api/news/latest", "/api/news/verifications", "/api/admin/session"):
+        response = client.get(path, headers={"Authorization": ""})
+        assert response.status_code == 401, path
+        assert response.headers["cache-control"] == "no-store"
+    assert client.get("/api/health", headers={"Authorization": ""}).json() == {"status": "ok"}
+    assert client.get("/api/hourly/refresh-status", headers={"Authorization": ""}).status_code == 200
+    assert client.get("/api/admin/session").json() == {"authorized": True}
+    assert client.get("/api/incidents").headers["cache-control"] == "no-store"
+
+
+def test_huge_offsets_rejected_and_next_page_is_explicit(client):
+    _insert(4)
+    for path in ("/api/incidents", "/api/export/json", "/api/export/csv"):
+        assert client.get(path + "?offset=9223372036854775808").status_code == 422
+    first = client.get("/api/export/json?limit=2").json()
+    second = client.get(f"/api/export/json?limit=2&offset={first['next_offset']}").json()
+    assert first["next_offset"] == 2 and second["next_offset"] is None
+    assert not ({x["id"] for x in first["incidents"]} & {x["id"] for x in second["incidents"]})
+
+
+def test_export_byte_budget_and_csv_formula_safety(client):
+    for i in range(3):
+        db.insert_incident({"id": str(i), "datetime": "2024-01-01", "area": "=1+1",
+                            "raw": {"fixture": "x" * 400_000}})
+    result = client.get("/api/export/json?limit=1000")
+    assert result.status_code == 200
+    page = result.json()
+    assert len(page["incidents"]) == 2 and page["next_offset"] == 2 and page["total"] == 3
+    assert len(result.content) < 1_010_000
+    csv = client.get("/api/export/csv")
+    assert csv.status_code == 200 and "'=1+1" in csv.text
+    assert csv.headers["x-page-count"] == "3"
+
+
+def test_force_does_not_bypass_quality_cooldown(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(main.quality, "run_checks", lambda: calls.append(1) or {"total": 0})
+    for _ in range(3):
+        assert client.get("/api/quality/report?force=true").status_code == 200
+    assert len(calls) == 1

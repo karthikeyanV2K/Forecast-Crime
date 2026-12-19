@@ -91,6 +91,18 @@ def local_now():
     return pd.Timestamp.now(ZONE).tz_localize(None)
 
 
+def calibrate(predictions, records, reports, now):
+    from calibration import fit
+    mature = [old for old in records if pd.Timestamp(old["target"]) + 169 * H <= now
+              and pd.Timestamp(old["target"]) in reports.index]
+    results = {}
+    for name in predictions:
+        pairs = [(pd.Timestamp(old["target"]), old.get("raw_estimates", old["estimates"])[name],
+                  int(reports.loc[pd.Timestamp(old["target"])])) for old in mature]
+        results[name] = fit(pairs)
+    return {name: round(value * results[name]["factor"], 3) for name, value in predictions.items()}, results
+
+
 def refresh():
     now = local_now()
     reports, closed = history(now.normalize())
@@ -105,13 +117,15 @@ def refresh():
     archive = STORE / "issued"
     archive.mkdir(exist_ok=True)
     path = archive / target.strftime("%Y%m%d-%H.json")
+    records = [json.loads(p.read_text()) for p in sorted(archive.glob("*.json"))]
     if not path.exists():
-        predictions = estimate(reports, closed, live, target)
+        raw_predictions = estimate(reports, closed, live, target)
+        predictions, correction = calibrate(raw_predictions, records, reports, now)
         issued = local_now()
         if issued >= target:
             raise ValueError("Target hour started")
         save(path, dict(target=target.isoformat(), issued=issued.isoformat(),
-                        estimates=predictions, input_hour=slots[0].isoformat(),
+                        estimates=predictions, raw_estimates=raw_predictions, calibration=correction, input_hour=slots[0].isoformat(),
                         input_dispatches=int(live.loc[slots[0]]), latest_dispatch=latest.isoformat()))
     records = [json.loads(p.read_text()) for p in sorted(archive.glob("*.json"))]
     last = latest.floor("h") - H

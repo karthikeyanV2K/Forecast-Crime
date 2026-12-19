@@ -49,6 +49,7 @@ def test_dashboard_api(tmp_path, monkeypatch):
     client = TestClient(main.app)
     assert client.get("/hourly").status_code == 200
     assert client.get("/api/hourly/latest").status_code == 503
-    assert client.get("/api/hourly/invalid").status_code == 404
+    # Unrecognized API paths default to private; public aggregate views remain readable.
+    assert client.get("/api/hourly/invalid").status_code in (401, 503)
     hourly.save(tmp_path / "latest.json", {"target_hour": "2020-01-01T00:00:00"})
     assert client.get("/api/hourly/latest").json()["expired"]

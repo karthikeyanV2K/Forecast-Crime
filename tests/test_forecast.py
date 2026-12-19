@@ -108,7 +108,7 @@ def test_missing_day_is_not_zero_and_stale_area_is_excluded():
 def test_mutations_fail_closed(monkeypatch):
     anonymous = TestClient(main.app)
     assert anonymous.get("/api/health").status_code == 200
-    assert anonymous.get("/api/alerts").json() == {"alerts": []}
+    assert anonymous.get("/api/alerts").status_code == 401
     assert db.latest_run_id() is None
     assert anonymous.post("/api/incidents/clear").status_code == 401
     assert anonymous.post("/api/forecast", json={}, headers={"Authorization": "Bearer wrong"}).status_code == 401

@@ -333,7 +333,7 @@ def insert_incidents_bulk(rows, chunk=5000):
 
 def all_incidents(limit=None, offset=0):
     conn = get_conn()
-    q = "SELECT * FROM incidents ORDER BY datetime"
+    q = "SELECT * FROM incidents ORDER BY datetime, id"
     if limit:
         q += f" LIMIT {int(limit)} OFFSET {int(offset)}"
     rows = conn.execute(q).fetchall()
@@ -344,24 +344,47 @@ def all_incidents(limit=None, offset=0):
 _INCIDENT_FILTERS = ("area", "crime_category", "source", "event_type", "rarity_tier")
 
 
-def query_incidents(limit=500, offset=0, **filters):
-    """Filtered page of incidents. Filters run in SQL before paging, so a page
-    always holds matching rows; column names come from a fixed allowlist."""
+class IncidentPageTooLarge(ValueError):
+    pass
+
+
+def query_incident_page(limit=500, offset=0, columns=None, byte_budget=1_000_000, **filters):
+    """A bounded, consistently ordered page and its matching total.
+
+    Count and rows share a SQLite read transaction. Do not fetch the entire
+    page into memory before enforcing a UTF-8 response budget.
+    """
     where, params = [], []
     for col in _INCIDENT_FILTERS:
         if filters.get(col):
             where.append(f"{col} = ?")
             params.append(filters[col])
-    q = "SELECT * FROM incidents"
-    if where:
-        q += " WHERE " + " AND ".join(where)
-    q += " ORDER BY datetime LIMIT ? OFFSET ?"
+    where_sql = " WHERE " + " AND ".join(where) if where else ""
+    if columns is not None and not all(c in INCIDENT_COLS for c in columns):
+        raise ValueError("Invalid export columns")
+    projection = ", ".join(columns) if columns else "*"
+    q = f"SELECT {projection} FROM incidents{where_sql} ORDER BY datetime, id LIMIT ? OFFSET ?"
     conn = get_conn()
     try:
-        rows = conn.execute(q, (*params, int(limit), int(offset))).fetchall()
+        conn.execute("BEGIN")
+        total = conn.execute("SELECT COUNT(*) FROM incidents" + where_sql, params).fetchone()[0]
+        rows, used = [], 0
+        for raw in conn.execute(q, (*params, int(limit), int(offset))):
+            row = row_to_dict(raw)
+            size = len(json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 1
+            if used + size > byte_budget:
+                if not rows:
+                    raise IncidentPageTooLarge("A record exceeds the page byte budget; use CSV for selected fields")
+                break
+            rows.append(row)
+            used += size
     finally:
         conn.close()
-    return [row_to_dict(r) for r in rows]
+    return rows, total
+
+
+def query_incidents(limit=500, offset=0, **filters):
+    return query_incident_page(limit=limit, offset=offset, **filters)[0]
 
 
 def count_incidents():
