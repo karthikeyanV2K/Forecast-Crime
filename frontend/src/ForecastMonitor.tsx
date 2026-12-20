@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { fmtNum, shortDate } from "./AppParts";
 import type { ObservationSnapshot } from "./ObservedMap";
 import NewsFeed, { type Headlines } from "./NewsFeed";
-import { NATIONAL_VIEWS, nationalSeries, type NationalKey, type NationalSnapshot, dailySeries, ForecastList, ComparisonPanel, CalculationChart, RetrainPanel, type GlobalSnapshot, type Series } from "./GlobalAnalysis";
+import { NATIONAL_VIEWS, nationalSeries, hourlySeries, type HourlySnapshot, type NationalKey, type NationalSnapshot, dailySeries, ForecastList, ComparisonPanel, CalculationChart, RetrainPanel, type GlobalSnapshot, type Series } from "./GlobalAnalysis";
 
 const ObservedMap = lazy(() => import("./ObservedMap"));
 const btn = "monitor-button";
@@ -14,11 +14,11 @@ type Compared = { target_hour: string; observed: number; expected_incidents: num
 type SF = { forecast: { target: string; issued: string; estimates: { with_dispatch: number; calendar: number } }; expired?: boolean; stale?: boolean; latest_dispatch: string;
   prospective?: { hours: number; comparisons?: { target: string; observed: number; with_dispatch: number }[]; mean_absolute_error?: { with_dispatch: number } | null } };
 type Regions = { fetched_at: string; target: string; through: string; areas: Record<string, { estimate: number; latest: number }>; withheld?: string[] };
-type Views = { latest: Chicago; sf: SF; verified: Compared[]; headlines: Headlines; regions: Regions; observed: ObservationSnapshot; global: GlobalSnapshot } & Record<NationalKey,NationalSnapshot>;
+type Views = { latest: Chicago; sf: SF; verified: Compared[]; headlines: Headlines; regions: Regions; observed: ObservationSnapshot; global: GlobalSnapshot; "global-hourly": HourlySnapshot } & Record<NationalKey,NationalSnapshot>;
 type Key = keyof Views;
 type Read = { [K in Key]?: { value?: Views[K]; error?: string } };
 type Job = { state: string; trigger?: "scheduled" | "manual"; current?: string; sources?: Record<string, string>; cities?: Record<string, string>; error?: string; finished_at?: string };
-const keys: Key[] = ["latest", "sf", "verified", "headlines", "regions", "observed", "global", ...NATIONAL_VIEWS];
+const keys: Key[] = ["latest", "sf", "verified", "headlines", "regions", "observed", "global", "global-hourly", ...NATIONAL_VIEWS];
 const names: Record<string, string> = { latest: "Chicago", sf: "San Francisco", chicago: "Chicago", verified: "Scoring", headlines: "Crime-related headlines", regions: "UK monthly areas", observed: "Official H3 map", global: "Global daily models" };
 
 async function request(path: string, init: RequestInit = {}) {
@@ -42,6 +42,7 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState("all");
+  const [mapMode,setMapMode]=useState<"observed"|"forecast">("observed");
   const [analysisKey, setAnalysisKey] = useState("");
   const [notify, setNotify] = useState(false);
   const [notificationText, setNotificationText] = useState("");
@@ -117,8 +118,12 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
   const c = reads.latest?.value, s = reads.sf?.value, regions = reads.regions?.value, feed = reads.headlines?.value, atlas = reads.observed?.value;
   const global = reads.global?.value;
   const daily = dailySeries(global);
+  const hourly=reads["global-hourly"]?.value;
+  const predictedAtlas:ObservationSnapshot|undefined=hourly ? {fetched_at:hourly.fetched_at,resolution:8,window_days:1,row_limit:100,min_cell_count:30,sources:Object.fromEntries(Object.entries(hourly.locations).map(([key,l])=>[key,{city:l.name,country:l.country,source:"forecast:"+key,source_url:l.source_url||"",state:l.state==="forecast_available"?"sampled":"retained_after_error",since:l.h3?.target,latest_report_date:l.h3?.target,cells:Object.entries(l.h3?.cells||{}).map(([h3,c])=>({h3,count:c.expected,lat:c.center[0],lon:c.center[1],boundary:c.boundary}))}]))} : undefined;
+  const mapData=mapMode==="forecast"?predictedAtlas:atlas;
   const series: Series[] = [
     ...daily,
+    ...hourlySeries(hourly),
     ...NATIONAL_VIEWS.flatMap(view=>nationalSeries(view, reads[view]?.value)),
     ...(c ? [{key:"hourly:chicago",name:"Chicago",country:"United States",frequency:"hourly",state:c.expired?"expired":"issued",unit:"Reported incidents",
       forecast:{target:c.target_hour,expected:c.expected_incidents,observed:null},
@@ -172,12 +177,14 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
     <div className="command-grid">
     <div className="command-left">
     <section className={card} id="live-map">
-      <div className="monitor-heading"><div><h2>Official report map</h2><p>Observed aggregate coverage</p></div><span className="monitor-tag">H3 cells</span></div>
-      <p className="text-sm text-slate-300">Approx. 460 m cell edge. Zoom to inspect aggregate reports. Uncovered areas are unknown; cells are not individual incidents or predictions.</p>
-      <label className="map-filter">Map coverage<select value={selected} onChange={e => {setSelected(e.target.value); const key="daily:"+e.target.value; if (series.some(l=>l.key===key)) setAnalysisKey(key);}}><option value="all">World map</option>{Object.entries(atlas?.sources || {}).map(([key, source]) => <option key={key} value={key}>{source.city}</option>)}</select></label>
-      <div className="observed-map-frame"><Suspense fallback={<p>Loading map…</p>}><ObservedMap data={atlas} selected={selected} /></Suspense></div>
-      <div className="map-legend"><span><i />Official sampled area</span><span>Tap coverage marker to zoom · use + / −</span></div>
-      {atlas ? <>
+      <div className="monitor-heading"><div><h2>Official report map</h2><p>{mapMode==="forecast"?"Daily forecast coverage":"Observed aggregate coverage"}</p></div><span className="monitor-tag">H3 cells</span></div>
+      <p className="text-sm text-slate-300">Approx. 460 m cell edge. Zoom to inspect aggregate counts. Uncovered areas are unknown; cells never identify individual incidents.</p>
+      <label className="map-filter">Map coverage<select value={selected} onChange={e => {setSelected(e.target.value); const key="daily:"+e.target.value; if (series.some(l=>l.key===key)) setAnalysisKey(key);}}><option value="all">World map</option>{Object.entries(mapData?.sources || {}).map(([key, source]) => <option key={key} value={key}>{source.city}</option>)}</select></label>
+      <label className="map-filter">Map layer<select value={mapMode} onChange={e=>{setMapMode(e.target.value as "observed"|"forecast");setSelected("all")}}><option value="observed">Published observations</option><option value="forecast">Daily H3 estimates</option></select></label>
+      <div className="observed-map-frame"><Suspense fallback={<p>Loading map…</p>}><ObservedMap data={mapData} selected={selected} forecast={mapMode==="forecast"} /></Suspense></div>
+      <div className="map-legend"><span><i />{mapMode==="forecast"?"Daily estimated counts":"Official sampled area"}</span><span>Tap coverage marker to zoom · use + / −</span></div>
+      {mapMode==="forecast" && <p className="monitor-meta">Daily estimated provider counts for eligible resolution-8 cells only. No exact event or individual prediction. {readError(reads["global-hourly"])}</p>}
+      {mapMode==="observed" && (atlas ? <>
         <p className="text-sm text-slate-300 mt-2">{readError(reads.observed)} · collected {shortDate(atlas.fetched_at)} UTC · up to {atlas.row_limit.toLocaleString()} rows per source over {atlas.window_days} days</p>
 
         {!Object.values(atlas.sources).some(source => source.cells.length) && <p className="text-sm text-amber-200">No displayable aggregate cells yet.</p>}
@@ -186,7 +193,7 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
           {source.state === "sampled" || source.state === "retained_after_error" ? <p>{fmtNum(source.crime_reports)} qualifying sampled reports · {fmtNum(source.displayed_cells)} displayed cells · latest report date {source.latest_report_date || "Unknown"}{source.capped ? " · sample limit reached" : ""}</p> : <p>Count unknown; no usable current sample.</p>}
           <a className="text-sky-300" href={source.source_url} target="_blank" rel="noreferrer">Official source</a>
         </div>)}</div></details>
-      </> : <p className="text-sm text-amber-200 mt-3">{readError(reads.observed)}. Run the public data refresh to collect official samples.</p>}
+      </> : <p className="text-sm text-amber-200 mt-3">{readError(reads.observed)}. Run the public data refresh to collect official samples.</p>)}
     </section>
       <NewsFeed feed={feed} status={readError(reads.headlines)} />
       <CalculationChart series={active} />
@@ -195,6 +202,7 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
       <ForecastList series={series} selected={active?.key || ""} onSelect={selectSeries} />
       <ComparisonPanel series={active} />
       <RetrainPanel series={active} jobState={job ? stateName(job.state) : "Unknown"} />
+      <details className={card}><summary className="monitor-summary">Hourly and H3 source coverage</summary><p className="monitor-meta">{readError(reads["global-hourly"])}. All other locations require verified timestamped records.</p>{Object.entries(hourly?.locations||{}).map(([key,l])=><p key={key} className="monitor-meta">{l.name} · {l.state.replaceAll("_"," ")} · {fmtNum(l.source_rows)} source rows · {l.h3?Object.keys(l.h3.cells).length:"—"} eligible H3 cells</p>)}{Object.entries(hourly?.unsupported||{}).map(([key,reason])=><p className="monitor-meta" key={key}>{key} · {reason}</p>)}</details>
       <details className={card}><summary className="monitor-summary">International source coverage</summary>{NATIONAL_VIEWS.map(view=>{const report=reads[view]?.value;return <p key={view} className="monitor-meta">{view.replace("national-","")} · {readError(reads[view])}{report ? ` · ${fmtNum(report.source_rows)} provider rows · ${fmtNum(Object.keys(report.locations).length)} series`:""}</p>})}</details>
       <p className="monitor-meta">{readError(reads.global)}{global ? ` · daily data saved ${shortDate(global.fetched_at)} UTC` : " · Global daily models await server refresh."} · National reports are annual; locations without official data remain unknown.</p>
     <div className={card}>

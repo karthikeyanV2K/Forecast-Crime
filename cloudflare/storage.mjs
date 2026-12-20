@@ -1,7 +1,7 @@
 // The only D1 writer is this authenticated gateway. Never expose raw SQL,
 // account credentials, or archive mutation operations to HTTP clients.
-const VIEWS = new Set(["latest", "sf", "verified", "backtest", "issued", "headlines", "regions", "observed", "global", "national-homicide", "national-violent", "national-property", "national-corruption", "national-trafficking", "national-environment", "national-rate", "national-index"]);
-const ATLAS_VIEWS = new Set(["headlines", "regions", "observed", "global", "national-homicide", "national-violent", "national-property", "national-corruption", "national-trafficking", "national-environment", "national-rate", "national-index"]);
+const VIEWS = new Set(["latest", "sf", "verified", "backtest", "issued", "headlines", "regions", "observed", "global", "national-homicide", "national-violent", "national-property", "national-corruption", "national-trafficking", "national-environment", "national-rate", "national-index", "global-hourly"]);
+const ATLAS_VIEWS = new Set(["headlines", "regions", "observed", "global", "national-homicide", "national-violent", "national-property", "national-corruption", "national-trafficking", "national-environment", "national-rate", "national-index", "global-hourly"]);
 const CITIES = new Set(["chicago", "sf"]);
 const KEY = /^\d{8}-\d{2}\.json$/;
 const MAX_BODY = 1_800_000;
@@ -83,6 +83,42 @@ async function digest(text) {
   return Array.from(new Uint8Array(result), b => b.toString(16).padStart(2, "0")).join("");
 }
 
+// New large immutable snapshots use lossless gzip; hashes remain over original
+// UTF-8 JSON. The old plain-text format remains readable without migration.
+const ATLAS_BUDGET = 400_000_000;
+async function pack(payload) {
+  if (encoder.encode(payload).length < 4096) return payload;
+  const stream = new Blob([payload]).stream().pipeThrough(new CompressionStream("gzip"));
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  let binary = "";
+  for (let i=0;i<bytes.length;i+=8192) binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+  const packed = "gz1:"+btoa(binary);
+  return packed.length < encoder.encode(payload).length ? packed : payload;
+}
+async function unpack(payload) {
+  if (!payload.startsWith("gz1:")) return payload;
+  const bytes=Uint8Array.from(atob(payload.slice(4)),c=>c.charCodeAt(0));
+  const reader=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")).getReader();
+  const decoder=new TextDecoder("utf-8",{fatal:true});
+  let result="",size=0;
+  try {
+    while(true) {
+      const {done,value}=await reader.read();
+      if(done) break;
+      size+=value.byteLength;
+      if(size>MAX_ENTRY) {await reader.cancel();throw new Error("oversized decoded payload");}
+      result+=decoder.decode(value,{stream:true});
+    }
+    return result+decoder.decode();
+  } finally {reader.releaseLock();}
+}
+async function checkedSnapshot(row) {
+  if (!row) return row;
+  const payload=await unpack(row.payload);
+  if(await digest(payload)!==row.sha256)throw new Error("Snapshot integrity check failed");
+  return {...row,payload};
+}
+
 async function authenticated(request, env) {
   const secret = env.FORECAST_STORAGE_TOKEN;
   if (typeof secret !== "string" || secret.length < 32) return false;
@@ -157,6 +193,12 @@ async function publish(request, db) {
       if (!body.archive.some(item => item.city === city && serialize(item.value) === serialize(forecast))) return json({ error: "Snapshot must include its immutable issuance" }, 400);
     }
   }
+  // Reserve free-plan headroom using D1-reported database size, when present.
+  if (Object.keys(body.views).some(v=>v==="global-hourly"||v.startsWith("national-"))) {
+    const meta=await db.prepare("SELECT 1 AS ready").all();
+    if(Number.isFinite(meta.meta?.size_after)&&meta.meta.size_after+MAX_BODY>ATLAS_BUDGET)
+      return json({error:"Atlas storage capacity guard; earlier snapshots retained"},507);
+  }
   const statements = [];
   for (const item of body.archive) {
     const payload = serialize(item.value);
@@ -178,7 +220,8 @@ async function publish(request, db) {
         ? new Date(value.fetched_at).toISOString() : "";
     if (encoder.encode(payload).length > MAX_ENTRY) return json({ error: "Oversized snapshot" }, 413);
     const sha = await digest(payload);
-    statements.push(db.prepare("INSERT INTO forecast_payload(sha256,payload) VALUES(?,?) ON CONFLICT(sha256) DO NOTHING").bind(sha, payload));
+    const stored = view==="global-hourly" || view.startsWith("national-") ? await pack(payload) : payload;
+    statements.push(db.prepare("INSERT INTO forecast_payload(sha256,payload) VALUES(?,?) ON CONFLICT(sha256) DO NOTHING").bind(sha, stored));
     statements.push(db.prepare("INSERT INTO forecast_snapshot(view,rank_key,sha256) VALUES(?,?,?) ON CONFLICT(view,rank_key,sha256) DO NOTHING").bind(view, rank, sha));
   }
   if (statements.length) await db.batch(statements);
@@ -264,7 +307,7 @@ async function maintain(db) {
 // Return null for paths outside the storage API or a dashboard view not yet
 // published to D1. The existing Render proxy then remains the fallback.
 const JOB_STATES = new Set(["running","complete","partial","failed"]);
-const JOB_SOURCES = new Set(["sf","chicago","headlines","observed","regions","global", "national-homicide", "national-violent", "national-property", "national-corruption", "national-trafficking", "national-environment", "national-rate"]);
+const JOB_SOURCES = new Set(["sf","chicago","headlines","observed","regions","global", "national-homicide", "national-violent", "national-property", "national-corruption", "national-trafficking", "national-environment", "national-rate", "global-hourly"]);
 function validJob(value) {
   if (!object(value) || !JOB_STATES.has(value.state) || !object(value.sources) ||
       Object.keys(value).some(key => !["state","started_at","finished_at","sources","current","trigger","slot"].includes(key))) return false;
@@ -320,8 +363,7 @@ export async function storageResponse(request, env) {
         const view = url.searchParams.get("view");
         if (!ATLAS_VIEWS.has(view) && view !== "backtest") return json({ error: "Invalid snapshot view" }, 400);
         const row = await db.prepare("SELECT p.payload, s.sha256 FROM forecast_snapshot s JOIN forecast_payload p ON s.sha256=p.sha256 WHERE s.view=? ORDER BY s.rank_key DESC, s.id DESC LIMIT 1").bind(view).first();
-        if (row && await digest(row.payload) !== row.sha256) return json({ error: "Snapshot integrity check failed" }, 503);
-        return json({ snapshot: row || null });
+        return json({ snapshot: await checkedSnapshot(row) || null });
       }
       if (path === "/api/storage/publish" && request.method === "POST") return await publish(request, db);
       if (path === "/api/storage/issuance" && request.method === "GET") {
@@ -361,8 +403,7 @@ export async function storageResponse(request, env) {
   try {
     const row = await env.FORECAST_DB.prepare("SELECT p.payload, s.sha256 FROM forecast_snapshot s JOIN forecast_payload p ON s.sha256=p.sha256 WHERE s.view=? ORDER BY s.rank_key DESC, s.id DESC LIMIT 1").bind(view).first();
     if (!row) return null;
-    if (await digest(row.payload) !== row.sha256) return json({ error: "Snapshot integrity check failed" }, 503);
-    const value = JSON.parse(row.payload);
+    const value = JSON.parse((await checkedSnapshot(row)).payload);
     if (view === "latest") value.expired = localTime("America/Chicago") >= value.target_hour;
     if (view === "sf") {
       const now = localTime("America/Los_Angeles");

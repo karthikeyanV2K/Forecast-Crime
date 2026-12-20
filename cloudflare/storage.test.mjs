@@ -8,7 +8,7 @@ const TOKEN = "fixture-only-" + "x".repeat(32);
 const auth = { authorization: "Bearer " + TOKEN, "content-type": "application/json" };
 
 // Exercise the real SQLite statements and transactions without cloud credentials.
-function fixture() {
+function fixture(sizeAfter) {
   const sql = new DatabaseSync(":memory:");
   sql.exec("PRAGMA foreign_keys=ON");
   const db = {
@@ -18,7 +18,7 @@ function fixture() {
         bind(...args) { this.args = args; return this; },
         run() { return sql.prepare(query).run(...this.args); },
         first() { return sql.prepare(query).get(...this.args) || null; },
-        all() { return { results: sql.prepare(query).all(...this.args) }; },
+        all() { return { results: sql.prepare(query).all(...this.args), ...(sizeAfter===undefined?{}:{meta:{size_after:sizeAfter}}) }; },
       };
       return prepared;
     },
@@ -315,4 +315,33 @@ test("annual reports and refresh receipts are protected and immutable", async ()
   await call("/api/storage/maintenance","POST",{});
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_snapshot WHERE view='national-homicide'").get().n,2);
   assert.throws(()=>sql.exec("DELETE FROM forecast_snapshot WHERE view='national-homicide'"),/immutable snapshot/);
+});
+
+test("compressed atlas snapshots round-trip, retain older forecasts, and detect corruption", async () => {
+  const {call,sql}=fixture();
+  await call("/api/storage/init","POST",{});
+  const first={fetched_at:"2026-12-18T12:00:00Z",locations:{chicago:{expected:Array(2400).fill(15)}}};
+  const second={...first,fetched_at:"2026-12-19T12:00:00Z"};
+  for(const value of [first,second]) assert.equal((await call("/api/storage/publish","POST",{archive:[],views:{"global-hourly":value}})).status,200);
+  assert.deepEqual(await (await call("/api/hourly/global-hourly","GET",undefined,false)).json(),second);
+  const privateRow=(await (await call("/api/storage/view?view=global-hourly")).json()).snapshot;
+  assert.deepEqual(JSON.parse(privateRow.payload),second);
+  const stored=sql.prepare("SELECT payload FROM forecast_payload WHERE sha256=?").get(privateRow.sha256).payload;
+  assert.ok(stored.startsWith("gz1:"));
+  assert.ok(stored.length<privateRow.payload.length/4);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_snapshot WHERE view='global-hourly'").get().n,2);
+  assert.throws(()=>sql.exec("DELETE FROM forecast_snapshot WHERE view='global-hourly'"),/immutable snapshot/);
+  sql.exec("DROP TRIGGER payload_no_update");
+  sql.prepare("UPDATE forecast_payload SET payload=? WHERE sha256=?").run("gz1:broken",privateRow.sha256);
+  assert.equal((await call("/api/hourly/global-hourly","GET",undefined,false)).status,503);
+});
+
+
+test("atlas capacity guard refuses new writes without touching archives",async()=>{
+ const {call,sql}=fixture(399_000_000);
+ await call("/api/storage/init","POST",{});
+ assert.equal((await call("/api/storage/publish","POST",chicagoBatch("16"))).status,200);
+ assert.equal((await call("/api/storage/publish","POST",{archive:[],views:{"global-hourly":{fetched_at:"2026-12-19T12:00:00Z",locations:{}}}})).status,507);
+ assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_issuance").get().n,1);
+ assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_snapshot WHERE view='global-hourly'").get().n,0);
 });
