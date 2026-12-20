@@ -9,7 +9,7 @@ export type NationalSeries = Omit<LocationForecast,"name"> & { country_code: str
 export type NationalSnapshot = { fetched_at:string; report:string; publisher:string; locations:Record<string,NationalSeries>; source_rows:number };
 export const NATIONAL_VIEWS = ["national-homicide","national-violent","national-property","national-corruption","national-trafficking","national-environment","national-rate"] as const;
 export type NationalKey = typeof NATIONAL_VIEWS[number];
-export type Series = { key: string; name: string; frequency: string; country: string; countryCode?: string; category?: string; observations?: [number,number][]; state: string; unit: string; forecast?: Score; history: Score[]; retrospective?: Score[]; model?: DailyModel; trained_at?: string; through?: string; url?: string; reason?: string; dataNote?: string };
+export type Series = { key: string; name: string; frequency: string; country: string; countryCode?: string; category?: string; observations?: [number,number][]; state: string; unit: string; forecast?: Score; history: Score[]; retrospective?: Score[]; model?: DailyModel; trained_at?: string; through?: string; url?: string; reason?: string; dataNote?: string; schedule?: {day:string; expected:number[]; issued_at:string}; timezone?:string };
 const number = (v?: number | null) => typeof v === "number" && Number.isFinite(v) ? v.toFixed(2) : "—";
 const errorText = (v?: number | null) => typeof v === "number" && Number.isFinite(v) ? (v > 0 ? "+" : "") + v.toFixed(2) : "Pending";
 const observed = (r: Score) => typeof r.observed === "number" && Number.isFinite(r.observed);
@@ -20,6 +20,11 @@ export function dailySeries(data?: GlobalSnapshot): Series[] {
     retrospective:l.metrics?.recent_backtest, model:l.metrics, trained_at:l.trained_at, through:l.through,
     url:l.source_url, reason:l.reason
   }));
+}
+export type HourlyLocation = LocationForecast & {forecast_day?:{day:string;expected:number[];issued_at:string}; source_rows?:number; geocoded_rows?:number; h3?:{target:string;state:string;cells:Record<string,{expected:number;boundary:[number,number][];center:[number,number]}>}};
+export type HourlySnapshot = {fetched_at:string; locations:Record<string,HourlyLocation>;unsupported:Record<string,string>};
+export function hourlySeries(data?:HourlySnapshot):Series[] {
+ return Object.entries(data?.locations||{}).map(([key,l])=>({key:"schedule:"+key,name:l.name,country:l.country,frequency:"hourly",state:l.state,unit:l.count_unit||"Provider records",forecast:l.forecast,history:l.issued||[],retrospective:l.metrics?.recent_backtest,model:l.metrics,trained_at:l.trained_at,through:l.through,url:l.source_url,reason:l.reason,schedule:l.forecast_day,timezone:l.timezone,dataNote:"24-hour schedule issued in advance; reporting lag applies. Not a live dispatch feed."}));
 }
 export function nationalSeries(view: NationalKey, data?: NationalSnapshot): Series[] {
   return Object.entries(data?.locations || {}).map(([key,l])=>({
@@ -65,7 +70,7 @@ export function CalculationChart({ series }: {series?: Series}) {
     {!data.length ? <p className="monitor-meta">No comparable records available yet. Missing outcomes are not zeros.</p> : <>
     <p className="monitor-meta">{historical ? "Published historical observations only (not forecasts)." : replay ? "Retrospective rolling evaluation (not issued live predictions)." : "Saved prospective forecasts matched to published records."}</p>
     <div className="calculation-chart" aria-label="Expected versus published counts">
-      {data.map(r=><div className="calc-column" key={r.target} title={`${r.target}: predicted ${historical?"—":number(r.expected)}, observed ${number(r.observed)}`}><div className="calc-bars">{!historical&&<i style={{height:`${r.expected/max*100}%`}}/>}<i style={{height:`${(r.observed || 0)/max*100}%`}}/></div><small>{r.target.length===4?r.target:r.target.slice(5,10)}</small></div>)}
+      {data.map(r=><div className="calc-column" key={r.target} title={`${r.target}: predicted ${historical?"—":number(r.expected)}, observed ${number(r.observed)}`}><div className="calc-bars">{!historical&&<i style={{height:`${r.expected/max*100}%`}}/>}<i style={{height:`${(r.observed || 0)/max*100}%`}}/></div><small>{r.target.length===4?r.target:r.target.includes("T")?r.target.slice(11,16):r.target.slice(5,10)}</small></div>)}
     </div><p className="monitor-meta">Counts use the selected source's own record unit. Hover or tap to inspect values.</p></>}
   </section>;
 }
@@ -75,8 +80,9 @@ export function ComparisonPanel({ series }: {series?: Series}) {
   return <section className="monitor-card" id="verification">
     <div className="monitor-heading"><div><h2>Prediction vs reported</h2><p>{series?.name || "Select a location"} · {series?.unit || "Unknown unit"}</p></div></div>
     {series?.dataNote && <p className="monitor-meta">{series.dataNote}</p>}{series?.category && <p className="monitor-meta">{series.category} · last reported {series.through||"—"}</p>}{series?.reason && <p className="monitor-warning">{series.reason}</p>}
-    <div className="comparison-grid"><div><small>Expected next period</small><strong>{number(forecast?.expected)}</strong></div><div><small>Most recent scored actual</small><strong>{number(last?.observed)}</strong></div></div>
+    <div className="comparison-grid"><div><small>{series?.schedule?"Expected first scheduled hour":"Expected next period"}</small><strong>{number(forecast?.expected)}</strong></div><div><small>Most recent scored actual</small><strong>{number(last?.observed)}</strong></div></div>
     <p className="monitor-meta">Target {forecast?.target || "Not issued"} · {series?.state.replaceAll("_"," ") || "No data"}</p>
+    {series?.schedule && <details open><summary className="monitor-summary">24-hour forecast · {series.schedule.day} ({series.timezone})</summary><div className="location-list">{series.schedule.expected.map((value,h)=><div className="location-row" key={h}><span>{String(h).padStart(2,"0")}:00</span><b>{number(value)}</b></div>)}</div></details>}
     {last ? <div className="comparison-result"><p>Matched target: {last.target}</p><p>Forecast <b>{number(last.expected)}</b> · Observed <b>{number(last.observed)}</b></p><p>Signed error (actual − predicted) <b>{errorText(last.error ?? (last.observed! - last.expected))}</b></p><p>Mean absolute error · {number(comparable.reduce((sum,r)=>sum+Math.abs(r.observed! - r.expected),0)/comparable.length)} over {comparable.length} matched periods.</p></div> : <p className="monitor-warning">Prospective scoring pending. No claim of live forecast accuracy yet.</p>}
     {series?.url && <a className="text-sky-300 text-sm" href={series.url} target="_blank" rel="noreferrer">Official source</a>}
   </section>;

@@ -28,7 +28,7 @@ PATHS = {
 }
 MAX_BODY = 1_800_000
 NATIONAL_VIEWS = ('national-homicide', 'national-violent', 'national-property', 'national-corruption', 'national-trafficking', 'national-environment', 'national-rate')
-PATHS.update({view: view + ".json" for view in (*NATIONAL_VIEWS, "national-index")})
+PATHS.update({view: view + ".json" for view in (*NATIONAL_VIEWS, "national-index", "global-hourly")})
 
 
 class StorageError(RuntimeError):
@@ -111,7 +111,7 @@ class Storage:
         return result
 
     def snapshot(self, view):
-        if view not in {"headlines", "regions", "observed", "backtest", "global", "national-index", *NATIONAL_VIEWS}:
+        if view not in {"headlines", "regions", "observed", "backtest", "global", "national-index", "global-hourly", *NATIONAL_VIEWS}:
             raise StorageError("Unsupported atlas view")
         response = self.request("GET", "/api/storage/view?" + urlencode({"view": view}))
         if "snapshot" not in response:
@@ -278,6 +278,16 @@ def refresh_atlas(client, view, root=ROOT):
         checks[view] = now.isoformat()
         client.publish([], {"national-index": {"fetched_at": now.isoformat(), "checks": checks}})
         return
+    elif view == "global-hourly":
+        import global_hourly
+        prior=client.snapshot(view)
+        now=datetime.now(timezone.utc)
+        if prior and prior.get("fetched_at","")[:10]==now.date().isoformat():
+            return
+        value=global_hourly.refresh(prior,now)
+        if not any(s["state"]=="forecast_available" for s in value["locations"].values()):
+            raise StorageError("No verified complete hourly source; earlier snapshot retained")
+        hourly.save(path,value)
     elif view == "global":
         import global_daily
         prior = client.snapshot(view)
@@ -306,7 +316,7 @@ def refresh(include_atlas=False, progress=None):
     # Independent feed failures must not erase other saved results.
     jobs = [("sf", refresh_city), ("chicago", refresh_city)]
     if include_atlas:
-        jobs += [("headlines", refresh_atlas), ("observed", refresh_atlas), ("regions", refresh_atlas), ("global", refresh_atlas)]
+        jobs += [("headlines", refresh_atlas), ("observed", refresh_atlas), ("regions", refresh_atlas), ("global", refresh_atlas), ("global-hourly", refresh_atlas)]
         jobs += [(view, refresh_atlas) for view in NATIONAL_VIEWS]
     for name, callback in jobs:
         if progress:

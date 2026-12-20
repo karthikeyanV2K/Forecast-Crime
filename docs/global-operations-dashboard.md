@@ -71,3 +71,53 @@ remain immutable. The largest initial report was about 1.04 MB; existing
 D1 row/body limits apply, and storage/growth must still be monitored.
 No new credentials, tables, automation or public write endpoint are required.
 These local checks did not write to production D1.
+
+## Hourly city schedules and H3 estimates
+
+The new global-hourly view uses a fixed, bounded connector registry for
+Chicago, San Francisco, Seattle, New York, Dallas and Boston. It requests only
+row identifiers, occurrence timestamps and available coordinates, compares
+control totals before and after paging, rejects duplicate IDs, truncated
+pages and incomplete day coverage, and discards raw records after aggregation.
+Date-only records are not treated as midnight events. Source revisions may
+still occur during a run; provider publication vintages are unavailable.
+Toronto and UK feeds remain unsupported for this hourly layer; other
+countries have no verified hourly connector.
+
+The model uses 84 historical days with a 14-day assumed reporting lag and
+42 training days; a 14-day rolling lag-matched evaluation compares weekday
+hour means with overall hourly means. Target is the next local calendar day,
+with 24 expected provider-record counts issued together; daylight-saving
+transition days are excluded. This is not an emergency feed, crime certainty,
+or an independent accuracy claim. The same holdout selects the candidate,
+so prospective scoring remains essential. Each H3 resolution-8 model
+predicts a **daily** aggregate, not individual event locations or hours.
+Cells are selected using training-only counts (minimum 30 records, maximum
+100 per city), with >=80% geocoding completeness per day and valid bounds.
+H3 resolution 8 has an average edge length of about 460 m, not diameter.
+No exact incident coordinates or identifiers are persisted. Low-data cells
+and unsupported locations are unknown, not zero.
+
+The dashboard displays the 24-hour schedule and optional daily H3 map layer,
+separate from sampled observations. Preserved day schedules and H3
+issuances are matched with later available local-date outcomes. The latest
+32 day ledgers carry forward scoring state; all older immutable snapshots
+remain saved. New sources are checked once per UTC day through the existing
+full refresh; no new scheduler or credentials.
+
+## Storage compression and capacity guard
+
+New national and global-hourly payloads are stored as gzip/base64 when that
+is smaller, with the same SHA-256 of original JSON and bounded verified
+decompression on read. Old uncompressed snapshots remain readable; there is
+no destructive migration or deletion. The seven earlier local national
+snapshots total ~2.68 MB uncompressed and ~0.43 MB gzip/base64 (84% reduction
+measured locally). Actual D1 size includes indexes and overhead.
+Cloudflare free D1 allows 5 GB total across databases, but only 500 MB per
+database (see https://developers.cloudflare.com/d1/platform/limits/).
+New atlas writes stop before 400 MB using D1's size_after metadata when
+provided. Earlier forecasts remain intact. This is headroom protection,
+not unlimited archival: production limits, Worker compression CPU cost,
+and actual long-term growth need monitoring; no paid storage is enabled.
+Deploy Worker first, then Render, then manually refresh and verify the
+global-hourly view. No production database write was performed here.
