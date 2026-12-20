@@ -283,3 +283,19 @@ test("durable refresh status rejects anonymous and arbitrary data, preserves new
   await call("/api/storage/job-status","POST",newer);
   assert.deepEqual(await (await call("/api/hourly/refresh-status","GET",undefined,false)).json(),done);
 });
+
+test("global daily forecast snapshots remain immutable and publicly readable", async () => {
+  const { call, sql } = fixture();
+  await call("/api/storage/init", "POST", {});
+  const first = { fetched_at: "2026-12-18T12:00:00Z", locations: { seattle: { state: "forecast_available", forecast: {target:"2026-12-19",expected:10} } } };
+  const second = { ...first, fetched_at: "2026-12-19T12:00:00Z" };
+  assert.equal((await call("/api/storage/publish", "POST", {archive:[],views:{global:first}}, false)).status, 401);
+  for(const value of [first,second]) assert.equal((await call("/api/storage/publish","POST",{archive:[],views:{global:value}})).status,200);
+  assert.deepEqual(await (await call("/api/hourly/global","GET",undefined,false)).json(),second);
+  const restored=await (await call("/api/storage/view?view=global")).json();
+  assert.deepEqual(JSON.parse(restored.snapshot.payload),second);
+  age(sql,"view='global'");
+  assert.deepEqual(await (await call("/api/storage/maintenance","POST",{})).json(),{pruned:0,score_rows:0,complete:true});
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_snapshot WHERE view='global'").get().n,2);
+  assert.throws(()=>sql.exec("DELETE FROM forecast_snapshot WHERE view='global'"),/immutable snapshot/);
+});

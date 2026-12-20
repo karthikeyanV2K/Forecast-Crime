@@ -1,7 +1,7 @@
 // The only D1 writer is this authenticated gateway. Never expose raw SQL,
 // account credentials, or archive mutation operations to HTTP clients.
-const VIEWS = new Set(["latest", "sf", "verified", "backtest", "issued", "headlines", "regions", "observed"]);
-const ATLAS_VIEWS = new Set(["headlines", "regions", "observed"]);
+const VIEWS = new Set(["latest", "sf", "verified", "backtest", "issued", "headlines", "regions", "observed", "global"]);
+const ATLAS_VIEWS = new Set(["headlines", "regions", "observed", "global"]);
 const CITIES = new Set(["chicago", "sf"]);
 const KEY = /^\d{8}-\d{2}\.json$/;
 const MAX_BODY = 1_800_000;
@@ -264,7 +264,7 @@ async function maintain(db) {
 // Return null for paths outside the storage API or a dashboard view not yet
 // published to D1. The existing Render proxy then remains the fallback.
 const JOB_STATES = new Set(["running","complete","partial","failed"]);
-const JOB_SOURCES = new Set(["sf","chicago","headlines","observed","regions"]);
+const JOB_SOURCES = new Set(["sf","chicago","headlines","observed","regions","global"]);
 function validJob(value) {
   if (!object(value) || !JOB_STATES.has(value.state) || !object(value.sources) ||
       Object.keys(value).some(key => !["state","started_at","finished_at","sources","current","trigger","slot"].includes(key))) return false;

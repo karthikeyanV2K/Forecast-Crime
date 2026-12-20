@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { fmtNum, shortDate } from "./AppParts";
 import type { ObservationSnapshot } from "./ObservedMap";
 import NewsFeed, { type Headlines } from "./NewsFeed";
+import { dailySeries, ForecastList, ComparisonPanel, CalculationChart, RetrainPanel, type GlobalSnapshot, type Series } from "./GlobalAnalysis";
 
 const ObservedMap = lazy(() => import("./ObservedMap"));
 const btn = "monitor-button";
@@ -13,12 +14,12 @@ type Compared = { target_hour: string; observed: number; expected_incidents: num
 type SF = { forecast: { target: string; issued: string; estimates: { with_dispatch: number; calendar: number } }; expired?: boolean; stale?: boolean; latest_dispatch: string;
   prospective?: { hours: number; comparisons?: { target: string; observed: number; with_dispatch: number }[]; mean_absolute_error?: { with_dispatch: number } | null } };
 type Regions = { fetched_at: string; target: string; through: string; areas: Record<string, { estimate: number; latest: number }>; withheld?: string[] };
-type Views = { latest: Chicago; sf: SF; verified: Compared[]; headlines: Headlines; regions: Regions; observed: ObservationSnapshot };
+type Views = { latest: Chicago; sf: SF; verified: Compared[]; headlines: Headlines; regions: Regions; observed: ObservationSnapshot; global: GlobalSnapshot };
 type Key = keyof Views;
 type Read = { [K in Key]?: { value?: Views[K]; error?: string } };
 type Job = { state: string; trigger?: "scheduled" | "manual"; current?: string; sources?: Record<string, string>; cities?: Record<string, string>; error?: string; finished_at?: string };
-const keys: Key[] = ["latest", "sf", "verified", "headlines", "regions", "observed"];
-const names: Record<string, string> = { latest: "Chicago", sf: "San Francisco", chicago: "Chicago", verified: "Scoring", headlines: "Crime-related headlines", regions: "UK monthly areas", observed: "Official H3 map" };
+const keys: Key[] = ["latest", "sf", "verified", "headlines", "regions", "observed", "global"];
+const names: Record<string, string> = { latest: "Chicago", sf: "San Francisco", chicago: "Chicago", verified: "Scoring", headlines: "Crime-related headlines", regions: "UK monthly areas", observed: "Official H3 map", global: "Global daily models" };
 
 async function request(path: string, init: RequestInit = {}) {
   const response = await fetch(path, { ...init, cache: "no-store", signal: AbortSignal.timeout(25_000) });
@@ -41,6 +42,7 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState("all");
+  const [analysisKey, setAnalysisKey] = useState("");
   const [notify, setNotify] = useState(false);
   const [notificationText, setNotificationText] = useState("");
   const previous = useRef<Record<string, string>>({});
@@ -113,8 +115,21 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
   };
 
   const c = reads.latest?.value, s = reads.sf?.value, regions = reads.regions?.value, feed = reads.headlines?.value, atlas = reads.observed?.value;
-  const comparison = reads.verified?.value?.filter(v => v.status === "compared_with_published_counts").at(-1);
-  const sfComparison = s?.prospective?.comparisons?.at(-1);
+  const global = reads.global?.value;
+  const daily = dailySeries(global);
+  const series: Series[] = [
+    ...daily,
+    ...(c ? [{key:"hourly:chicago",name:"Chicago",country:"United States",frequency:"hourly",state:c.expired?"expired":"issued",unit:"Reported incidents",
+      forecast:{target:c.target_hour,expected:c.expected_incidents,observed:null},
+      history:(reads.verified?.value || []).filter(r=>r.status==="compared_with_published_counts").map(r=>({target:r.target_hour,expected:r.expected_incidents,observed:r.observed,error:r.observed-r.expected_incidents}))}] : []),
+    ...(s ? [{key:"hourly:sanfrancisco",name:"San Francisco",country:"United States",frequency:"hourly",state:s.expired||s.stale?"expired or stale":"issued",unit:"Dispatch-based expected reports",
+      forecast:{target:s.forecast.target,expected:s.forecast.estimates.with_dispatch,observed:null},
+      history:(s.prospective?.comparisons || []).map(r=>({target:r.target,expected:r.with_dispatch,observed:r.observed,error:r.observed-r.with_dispatch}))}] : []),
+    ...Object.entries(regions?.areas || {}).map(([name,r])=>({key:"monthly:"+name,name,country:"United Kingdom",frequency:"monthly",state:"unvalidated estimate",unit:"Police reports",forecast:{target:regions!.target,expected:r.estimate,observed:null},history:[],dataNote:"Monthly model, not hourly"})),
+    ...Object.entries(atlas?.sources || {}).filter(([key])=>!daily.some(d=>d.key==="daily:"+key)).map(([key,l])=>({key:"coverage:"+key,name:l.city,country:l.country,frequency:"observation only",state:l.state,unit:"Official sample reports",history:[],reason:"No published daily forecast",url:l.source_url})),
+  ];
+  const active = analysisKey ? series.find(l=>l.key===analysisKey) : (series.find(l=>l.key.startsWith("daily:") && l.forecast) || series.find(l=>l.forecast) || series[0]);
+  const selectSeries = (key:string) => { setAnalysisKey(key); const mapKey=key.split(":")[1]; if (atlas?.sources[mapKey]) setSelected(mapKey); else if (key.startsWith("unsupported:")) setSelected("all"); };
   const upcoming = [
     c && { name: "Chicago", key: c.target_hour, target: `${shortDate(c.target_hour)} CT`, count: c.expected_incidents, expired: c.expired },
     s && { name: "San Francisco", key: s.forecast.target, target: `${shortDate(s.forecast.target)} PT`, count: s.forecast.estimates.with_dispatch, expired: s.expired },
@@ -150,28 +165,15 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
   const running = job?.state === "running";
   return <section className={panel} aria-label="Public forecast engine">
     <div className="monitor-intro" id="public-overview">
-      <div><h2>Forecast overview</h2><p>Official aggregate reports, model estimates and global headlines.</p></div>
+      <div><h2>Global forecast operations</h2><p>Official reports, forecast errors and model retraining by location.</p></div>
       <div className="monitor-actions"><button className={btn} onClick={() => { void load(); void loadStatus(); }}>Read saved data</button><a href="/hourly#audit" className={btn}>Forecast audit</a></div>
     </div>
-    <div className="forecast-city-grid" id="city-forecasts">
-      <div className={card}><h3 className="font-semibold">Chicago · hourly</h3>
-        <p className="text-3xl text-sky-200 font-semibold mt-2">{displayed(c?.expected_incidents)}</p>
-        <p className="text-sm">Expected reported incidents · {c ? `${shortDate(c.target_hour)} CT` : "Not issued"}</p>
-        <p className="text-xs text-slate-300 mt-2">{readError(reads.latest)}{c?.expired ? " · target hour started/ended" : ""}</p>
-        {c && <p className="text-sm text-slate-300">Last published training hour: {shortDate(c.last_reported_hour)} CT</p>}
-      </div>
-      <div className={card}><h3 className="font-semibold">San Francisco · hourly</h3>
-        <p className="text-3xl text-sky-200 font-semibold mt-2">{displayed(s?.forecast.estimates.with_dispatch)}</p>
-        <p className="text-sm">Expected reported incidents · {s ? `${shortDate(s.forecast.target)} PT` : "Not issued"}</p>
-        <p className="text-xs text-slate-300 mt-2">{readError(reads.sf)}{s?.expired ? " · target hour started/ended" : ""}{s?.stale ? " · dispatch feed delayed" : ""}</p>
-        {s && <p className="text-sm text-slate-300">Latest dispatch: {shortDate(s.latest_dispatch)} PT (calls are not confirmed crimes)</p>}
-      </div>
-    </div>
-    <div className="monitor-live-grid">
+    <div className="command-grid">
+    <div className="command-left">
     <section className={card} id="live-map">
       <div className="monitor-heading"><div><h2>Official report map</h2><p>Observed aggregate coverage</p></div><span className="monitor-tag">H3 cells</span></div>
       <p className="text-sm text-slate-300">Approx. 460 m cell edge. Zoom to inspect aggregate reports. Uncovered areas are unknown; cells are not individual incidents or predictions.</p>
-      <label className="map-filter">Map coverage<select value={selected} onChange={e => setSelected(e.target.value)}><option value="all">World map</option>{Object.entries(atlas?.sources || {}).map(([key, source]) => <option key={key} value={key}>{source.city}</option>)}</select></label>
+      <label className="map-filter">Map coverage<select value={selected} onChange={e => {setSelected(e.target.value); const key="daily:"+e.target.value; if (series.some(l=>l.key===key)) setAnalysisKey(key);}}><option value="all">World map</option>{Object.entries(atlas?.sources || {}).map(([key, source]) => <option key={key} value={key}>{source.city}</option>)}</select></label>
       <div className="observed-map-frame"><Suspense fallback={<p>Loading map…</p>}><ObservedMap data={atlas} selected={selected} /></Suspense></div>
       <div className="map-legend"><span><i />Official sampled area</span><span>Tap coverage marker to zoom · use + / −</span></div>
       {atlas ? <>
@@ -186,16 +188,13 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
       </> : <p className="text-sm text-amber-200 mt-3">{readError(reads.observed)}. Run the public data refresh to collect official samples.</p>}
     </section>
       <NewsFeed feed={feed} status={readError(reads.headlines)} />
+      <CalculationChart series={active} />
     </div>
-    <div className="monitor-detail-grid">
-    <div className={card} id="verification">
-      <h3 className="font-semibold">Forecast versus published reports</h3>
-      <p className="text-sm text-slate-300">Compare the saved forecast for an hour against later official incident counts. Missing outcomes remain pending; headlines never verify a model.</p>
-      <div className="grid sm:grid-cols-2 gap-3 mt-3 text-sm">
-        <div><p className="font-semibold">Chicago</p>{comparison ? <><p>{shortDate(comparison.target_hour)} CT</p><p>Expected {displayed(comparison.expected_incidents)} · Reported {fmtNum(comparison.observed)} · Absolute error {displayed(comparison.absolute_error)}</p><p>{fmtNum(reads.verified?.value?.length)} recent scored hours</p></> : <p className="text-amber-200">{reads.verified?.error ? readError(reads.verified) : "Pending published comparisons"}</p>}</div>
-        <div><p className="font-semibold">San Francisco</p>{sfComparison ? <><p>{shortDate(sfComparison.target)} PT</p><p>Expected {displayed(sfComparison.with_dispatch)} · Reported {fmtNum(sfComparison.observed)}</p><p>{fmtNum(s?.prospective?.hours)} scored hours · MAE {displayed(s?.prospective?.mean_absolute_error?.with_dispatch)}</p></> : <p className="text-amber-200">Pending published comparisons</p>}</div>
-      </div>
-    </div>
+    <aside className="command-right">
+      <ForecastList series={series} selected={active?.key || ""} onSelect={selectSeries} />
+      <ComparisonPanel series={active} />
+      <RetrainPanel series={active} jobState={job ? stateName(job.state) : "Unknown"} />
+      <p className="monitor-meta">{readError(reads.global)}{global ? ` · daily data saved ${shortDate(global.fetched_at)} UTC` : " · Global daily models await server refresh."} · Locations without official data remain unknown.</p>
     <div className={card}>
       <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Forecast notifications</h3><button className={btn} onClick={enableNotifications}>{notify ? "Turn off browser notifications" : "Enable browser notifications"}</button></div>
       <p className="text-sm text-slate-300">New issuances appear here. Optional browser notifications work while Overview is open; they are not emergency alerts or background push.</p>
@@ -203,9 +202,7 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
       {!upcoming.length && <p className="text-sm text-slate-400">No issuance available yet.</p>}
       {notificationText && <p className="text-sky-200 text-sm mt-2" role="status">{notificationText}</p>}
     </div>
-      <section className={card}><h3 className="font-semibold">England &amp; Wales · monthly estimates</h3><p className="text-sm text-slate-300">Separate unvalidated monthly model, not hourly predictions.</p>
-        {regions ? <><p className="text-sm mt-2">{readError(reads.regions)} · target {regions.target} · source through {regions.through}</p><ul className="text-sm mt-2 space-y-1">{Object.entries(regions.areas).map(([name, value]) => <li key={name}>{name}: {displayed(value.estimate)} expected · {fmtNum(value.latest)} last published</li>)}</ul>{!!regions.withheld?.length && <p className="text-amber-300 text-sm">Withheld: {regions.withheld.join(", ")}</p>}</> : <p className="text-amber-200 text-sm mt-2">{readError(reads.regions)}</p>}
-      </section>
+    </aside>
     </div>
     <p className="monitor-meta" role="status">Refresh: {job ? stateName(job.state) : "Status unavailable"}{job?.finished_at ? ` · ${shortDate(job.finished_at)} UTC` : ""}</p>
     {adminToken && <details className={card}>
