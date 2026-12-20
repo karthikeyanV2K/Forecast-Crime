@@ -1,10 +1,11 @@
-import { useState } from "react";
-import { countryCodes } from "./countryCatalog";
+import { useEffect, useState } from "react";
+import { countryCodes, matchesCountry } from "./countryCatalog";
 import { fmtNum, shortDate } from "./AppParts";
 import ForecastCharts from "./ForecastCharts";
+import { comparison } from "./verificationRows";
 export type Score = { target: string; expected: number; observed: number | null; error?: number | null; correction?: number; raw_expected?: number; issued_at?: string };
 export type DailyModel = { model: string; raw_expected: number; correction: number; expected: number; training_days?: number; backtest_days?: number; training_years?: number; backtest_periods?: number; horizon_years?: number; baseline_mae: number; candidate_mae: number; recent_backtest: Score[]; comparison_kind: string };
-export type LocationForecast = { name: string; country: string; frequency?: string; timezone?: string; state: string; reason?: string; source_url?: string; count_unit?: string; through?: string; trained_at?: string; target?: string; forecast?: Score; metrics?: DailyModel; issued?: Score[] };
+export type LocationForecast = { name: string; country: string; frequency?: string; country_code?:string; timezone?: string; state: string; reason?: string; source_url?: string; count_unit?: string; through?: string; trained_at?: string; target?: string; forecast?: Score; metrics?: DailyModel; issued?: Score[] };
 export type GlobalSnapshot = { fetched_at: string; model: string; locations: Record<string, LocationForecast>; disclaimer: string };
 export type NationalSeries = Omit<LocationForecast,"name"> & { country_code: string; territory_code?:string; name?:string; region_code?:string; level?:string; category: string; history: [number,number][] };
 export type NationalSnapshot = { fetched_at:string; report:string; publisher:string; locations:Record<string,NationalSeries>; source_rows:number };
@@ -18,16 +19,16 @@ const errorText = (v?: number | null) => typeof v === "number" && Number.isFinit
 const observed = (r: Score) => typeof r.observed === "number" && Number.isFinite(r.observed);
 export function dailySeries(data?: GlobalSnapshot): Series[] {
   return Object.entries(data?.locations || {}).map(([key, l]) => ({
-    key: "daily:"+key, name:l.name, country:l.country, frequency:l.frequency || "unknown",
+    key: "daily:"+key, name:l.name, country:l.country, countryCode:l.country_code, frequency:l.frequency || "unknown",
     state:l.state, unit:l.count_unit || "Official records", forecast:l.forecast, history:l.issued || [],
     retrospective:l.metrics?.recent_backtest, model:l.metrics, trained_at:l.trained_at, through:l.through,
     url:l.source_url, reason:l.reason
   }));
 }
-export type HourlyLocation = LocationForecast & {forecast_day?:{day:string;expected:number[];issued_at:string}; source_rows?:number; geocoded_rows?:number; h3_hourly_issued?:{day:string;expected:Record<string,number[]>;issued_at:string}[]; h3?:{target:string;state:string;cells:Record<string,{expected:number;hourly_expected?:number[];boundary:[number,number][];center:[number,number]}>}};
+export type HourlyLocation = LocationForecast & {forecast_day?:{day:string;expected:number[];issued_at:string}; source_rows?:number; geocoded_rows?:number; h3_hourly_issued?:{day:string;expected:Record<string,number[]>;observed?:Record<string,number[]>;issued_at:string}[]; h3?:{target:string;state:string;cells:Record<string,{expected:number;hourly_expected?:number[];boundary:[number,number][];center:[number,number]}>}};
 export type HourlySnapshot = {fetched_at:string; locations:Record<string,HourlyLocation>;unsupported:Record<string,string>};
 export function hourlySeries(data?:HourlySnapshot):Series[] {
- return Object.entries(data?.locations||{}).map(([key,l])=>({key:"schedule:"+key,name:l.name,country:l.country,frequency:"hourly",state:l.state,unit:l.count_unit||"Provider records",forecast:l.forecast,history:l.issued||[],retrospective:l.metrics?.recent_backtest,model:l.metrics,trained_at:l.trained_at,through:l.through,url:l.source_url,reason:l.reason,schedule:l.forecast_day,timezone:l.timezone,dataNote:"24-hour schedule issued in advance; reporting lag applies. Not a live dispatch feed."}));
+ return Object.entries(data?.locations||{}).map(([key,l])=>({key:"schedule:"+key,name:l.name,country:l.country,countryCode:l.country_code,frequency:"hourly",state:l.state,unit:l.count_unit||"Provider records",forecast:l.forecast,history:l.issued||[],retrospective:l.metrics?.recent_backtest,model:l.metrics,trained_at:l.trained_at,through:l.through,url:l.source_url,reason:l.reason,schedule:l.forecast_day,timezone:l.timezone,dataNote:"24-hour schedule issued in advance; reporting lag applies. Not a live dispatch feed."}));
 }
 export function nationalSeries(view: NationalKey, data?: NationalSnapshot): Series[] {
   return Object.entries(data?.locations || {}).map(([key,l])=>({
@@ -38,21 +39,26 @@ export function nationalSeries(view: NationalKey, data?: NationalSnapshot): Seri
     dataNote:(data?.publisher || "Official source")+" · "+(l.region_code ? (l.level||"Region")+" "+l.region_code+" · overlapping annual geography; not hourly or H3" : "annual national/territory series, not local or live")
   }));
 }
-export function ForecastList({ series, selected, onSelect, country, onCountry }: {series: Series[]; selected: string; onSelect:(key:string)=>void;country:string;onCountry:(code:string)=>void}) {
+export function ForecastList({ series, selected, onSelect, onFilterSelect, country, onCountry }: {series: Series[]; selected: string; onSelect:(key:string)=>void;onFilterSelect:(key:string)=>void;country:string;onCountry:(code:string)=>void}) {
   const [query,setQuery] = useState("");
   const [frequency,setFrequency] = useState("");
   const [limit,setLimit] = useState(40);
   const displayNames = new Intl.DisplayNames(["en"], {type:"region"});
-  const matchesCountry = (l:Series,code:string) => !code || l.countryCode===code || l.territoryCode===code || (!l.countryCode && (l.country===displayNames.of(code) || (code==="US"&&l.country==="United States") || (code==="GB"&&l.country==="United Kingdom")));
   const shown = series.filter(l=>matchesCountry(l,country) && (!frequency||l.frequency===frequency) && (!query.trim()||[l.name,l.country,l.category,l.unit,l.regionCode].some(v=>v?.toLowerCase().includes(query.trim().toLowerCase()))));
+  const first=shown[0]?.key;
+  const selectionVisible=shown.some(l=>l.key===selected);
+  useEffect(()=>{
+    if(!selectionVisible&&first)onFilterSelect(first);
+    else if(!first&&selected)onFilterSelect("filtered-empty");
+  },[first,selectionVisible,selected,onFilterSelect]);
   return <section className="monitor-card" id="city-forecasts">
     <div className="monitor-heading"><div><h2>Forecasts by location</h2><p>Each provider and time interval is separate.</p></div></div>
-    <label className="map-filter">Country or territory<select value={country} onChange={e=>{const code=e.target.value;onCountry(code);setLimit(40);const first=series.find(l=>matchesCountry(l,code));onSelect(code ? first?.key || "unsupported:"+code : "");}}><option value="">All connected locations</option>{countryCodes.map(code=>({code,name:displayNames.of(code)||code})).sort((a,b)=>a.name.localeCompare(b.name)).map(o=><option key={o.code} value={o.code}>{o.name}</option>)}</select></label>
+    <label className="map-filter">Country or territory<select value={country} onChange={e=>{const code=e.target.value;onCountry(code);setLimit(40);setQuery("");setFrequency("");const first=series.find(l=>matchesCountry(l,code));onSelect(code ? first?.key || "unsupported:"+code : "");}}><option value="">All connected locations</option>{countryCodes.map(code=>({code,name:displayNames.of(code)||code})).sort((a,b)=>a.name.localeCompare(b.name)).map(o=><option key={o.code} value={o.code}>{o.name}</option>)}</select></label>
     <div className="news-filters"><label>Interval<select value={frequency} onChange={e=>{setFrequency(e.target.value);setLimit(40)}}><option value="">All intervals</option><option value="hourly">Hourly</option><option value="day">Daily</option><option value="monthly">Monthly</option><option value="annual">Annual</option></select></label><label>Crime category or place<input type="search" value={query} placeholder="Search source records" onChange={e=>{setQuery(e.target.value);setLimit(40)}}/></label></div>
-    <p className="monitor-meta">{shown.length.toLocaleString()} matching series · national counts and rates are not combined.</p>
+    <p className="monitor-meta">{shown.length.toLocaleString()} matching series · {shown.filter(l=>l.forecast).length.toLocaleString()} issued estimates · national counts and rates are not combined.</p>
     <div className="location-list">
       {shown.slice(0,limit).map(l => <button type="button" className={"location-row"+(selected===l.key?" active":"")} key={l.key} onClick={()=>onSelect(l.key)} aria-pressed={selected===l.key}>
-        <span><strong>{l.name}</strong><small>{l.category || l.country} · {l.frequency}</small></span>
+        <span><strong>{l.name}</strong><small>{l.category || l.country} · {l.frequency}</small><small>{l.forecast?.target || "No issued target"}</small></span>
         <span><b>{number(l.forecast?.expected)}</b><small>{l.state.replaceAll("_"," ")}</small></span>
       </button>)}
       {!shown.length && <p className="monitor-warning">No loaded official forecasting series for this selection. Choose a regional source or another interval. Counts unknown.</p>}
@@ -82,6 +88,8 @@ export function CalculationChart({ series }: {series?: Series}) {
 export function ComparisonPanel({ series }: {series?: Series}) {
   const comparable = series?.history.filter(observed) || [];
   const last = comparable.at(-1), forecast=series?.forecast;
+  const outcomes=[...(series?.history||[])];
+  if(forecast&&!outcomes.some(r=>r.target===forecast.target))outcomes.push(forecast);
   return <section className="monitor-card" id="verification">
     <div className="monitor-heading"><div><h2>Prediction vs reported</h2><p>{series?.name || "Select a location"} · {series?.unit || "Unknown unit"}</p></div></div>
     {series?.dataNote && <p className="monitor-meta">{series.dataNote}</p>}{series?.category && <p className="monitor-meta">{series.category} · last reported {series.through||"—"}</p>}{series?.reason && <p className="monitor-warning">{series.reason}</p>}
@@ -89,6 +97,9 @@ export function ComparisonPanel({ series }: {series?: Series}) {
     <p className="monitor-meta">Target {forecast?.target || "Not issued"} · {series?.state.replaceAll("_"," ") || "No data"}</p>
     {series?.schedule && <p className="monitor-meta">24-hour forecast · {series.schedule.day} ({series.timezone}) · see calculation chart for hourly values.</p>}
     {last ? <div className="comparison-result"><p>Matched target: {last.target}</p><p>Forecast <b>{number(last.expected)}</b> · Observed <b>{number(last.observed)}</b></p><p>Signed error (actual − predicted) <b>{errorText(last.error ?? (last.observed! - last.expected))}</b></p><p>Mean absolute error · {number(comparable.reduce((sum,r)=>sum+Math.abs(r.observed! - r.expected),0)/comparable.length)} over {comparable.length} matched periods.</p></div> : <p className="monitor-warning">Prospective scoring pending. No claim of live forecast accuracy yet.</p>}
+    <h3>Saved forecast outcomes</h3>
+    <div className="audit-table"><table><thead><tr><th>Target</th><th>Expected</th><th>Reported</th><th>Error</th><th>Status</th></tr></thead><tbody>{outcomes.slice().reverse().slice(0,48).map((r,i)=>{const v=comparison(r.expected,r.observed);return v?<tr key={r.target+"-"+i}><td>{r.target}</td><td>{number(v.expected)}</td><td>{v.actual??"Pending"}</td><td>{errorText(v.error)}</td><td>{v.status}</td></tr>:null})}</tbody></table></div>
+    {!comparable.length&&<p className="monitor-meta">No matched saved outcomes. Pending does not mean that nothing happened.</p>}
     {series?.url && <a className="text-sky-300 text-sm" href={series.url} target="_blank" rel="noreferrer">Official source</a>}
   </section>;
 }

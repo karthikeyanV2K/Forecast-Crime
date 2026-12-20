@@ -50,6 +50,7 @@ export function createWorker(upstreamFetch = fetch) {
       }
       const stored = await storageResponse(request, env);
       if (stored) return stored;
+      if (isBackendPath(url.pathname) && !["GET","HEAD"].includes(request.method)) return Response.json({error:"Public dashboard is read-only"},{status:405,headers:{allow:"GET, HEAD","cache-control":"no-store"}});
       if (!isBackendPath(url.pathname)) return env.ASSETS.fetch(request);
 
       // Assign the path and query rather than resolving an untrusted relative

@@ -30,20 +30,14 @@ test("proxies map and API routes to the fixed Render origin", async () => {
   }
 });
 
-test("preserves caller authorization and request body, but never grants access itself", async () => {
-  const worker = createWorker(async (target, init) => {
-    assert.equal(target.pathname, "/api/forecast");
-    assert.equal(init.method, "POST");
-    assert.equal(init.headers.get("authorization"), "Bearer test-only-token");
-    assert.equal(init.headers.get("content-type"), "application/json");
-    assert.equal(await new Response(init.body).text(), '{"horizon_days":7}');
-    return Response.json({ detail: "Admin authorization required" }, { status: 401 });
-  });
-  const response = await worker.fetch(new Request(SITE + "/api/forecast", {
-    method: "POST", headers: { authorization: "Bearer test-only-token", "content-type": "application/json" },
-    body: '{"horizon_days":7}',
-  }), env);
-  assert.equal(response.status, 401);
+test("public API denies all mutation requests even with caller authorization", async () => {
+  const worker = createWorker(() => { throw new Error("must not reach backend"); });
+  for(const path of ["/api/forecast","/api/incidents/add","/api/incidents/upload","/api/incidents/clear","/api/hourly/refresh","/api/model/retrain"]) {
+    for(const method of ["POST","PUT","PATCH","DELETE"]) {
+      const response = await worker.fetch(new Request(SITE+path,{method,headers:{authorization:"Bearer fixture-only"}}),env);
+      assert.equal(response.status,405);
+    }
+  }
 });
 
 test("rewrites internal redirects and rejects external redirects", async () => {

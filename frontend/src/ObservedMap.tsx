@@ -86,6 +86,13 @@ function AggregateCells({sources,forecast,selected,forecastHour}:{sources:Observ
   </Polygon>))}</>;
 }
 
+function StreetReference(){
+ const map=useMap();const [view,setView]=useState(()=>({point:map.getCenter(),zoom:map.getZoom()}));
+ const update=()=>setView({point:map.getCenter(),zoom:map.getZoom()});
+ useMapEvents({moveend:update,zoomend:update});
+ const lat=view.point.lat.toFixed(5),lon=((view.point.lng+540)%360-180).toFixed(5);
+ return <div className="street-reference">{view.zoom>=12?<a href={"https://www.google.com/maps/@?api=1&map_action=pano&viewpoint="+encodeURIComponent(lat+","+lon)} target="_blank" rel="noopener noreferrer">Open Street View ↗</a>:<span>Zoom to street level for Street View</span>}</div>
+}
 function WorldLayer({units,status,country,onCountry,coverage}:{units:MapUnit[];status:CountryStatus;country:string;onCountry?:(code:string)=>void;coverage:boolean}){
   const map=useMap();
   const [zoom,setZoom]=useState(map.getZoom());
@@ -98,7 +105,7 @@ function WorldLayer({units,status,country,onCountry,coverage}:{units:MapUnit[];s
     const color=coverage?PALETTE[state]:"#425b71";
     const label=coverage?STATE_LABEL[state]:"Geographic reference only";
     const click=()=>{if(u.code)onCountry?.(u.code);};
-    const opts={color:selected?"#def5ff":"#263f50",weight:selected?2:.7,fillColor:color,fillOpacity:coverage?.92:.48};
+    const opts={color:selected?"#def5ff":"#263f50",weight:selected?2:.7,fillColor:color,fillOpacity:zoom>=6?.08:coverage?.92:.48};
     return <div key={u.code+u.name+i} style={{display:"contents"}}>{u.polygons.map((ring,j)=><Polygon key={j} positions={ring} pathOptions={opts} eventHandlers={{click}}>
       <Tooltip>{u.name} · {label}</Tooltip>
       <Popup><strong>{u.name}</strong><br/>{label}<br/><small>National status is not a city or island-level forecast. Map unit boundaries are approximate.</small></Popup>
@@ -108,7 +115,7 @@ function WorldLayer({units,status,country,onCountry,coverage}:{units:MapUnit[];s
     </CircleMarker>}
     </div>;
   })}
-  {zoom>=6&&<TileLayer url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}" attribution="Tiles © Esri, HERE, Garmin" maxZoom={16}/>}
+  {zoom>=6&&<TileLayer url="https://tile.openstreetmap.org/{z}/{x}/{y}.png" attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' maxZoom={19}/>}
   </>;
 }
 
@@ -120,7 +127,7 @@ export default function ObservedMap({data,selected,forecast,forecastHour=null,co
   const visible=source?[source]:Object.values(data?.sources||{});
   const validPlaces=useMemo(()=>places.filter(p=>validPosition([p.latitude,p.longitude])).slice(0,200),[places]);
   return <div className="world-map-container" aria-label="Interactive world geographic coverage map">
-    <MapContainer center={[15,0]} zoom={2} minZoom={1} maxZoom={16} scrollWheelZoom={false} style={{height:"100%",width:"100%"}} className="rounded-xl" worldCopyJump>
+    <MapContainer center={[15,0]} zoom={2} minZoom={1} maxZoom={19} scrollWheelZoom={false} style={{height:"100%",width:"100%"}} className="rounded-xl" worldCopyJump>
       <WorldLayer units={units} status={countryStatus} country={country} onCountry={onCountry} coverage={coverage}/>
       {geometryError&&<TileLayer url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}" attribution="Tiles © Esri" maxZoom={16}/>}
       <ZoomToSelection source={source} country={country} point={point} units={units}/>
@@ -130,7 +137,7 @@ export default function ObservedMap({data,selected,forecast,forecastHour=null,co
         <Tooltip>{p.name} · gazetteer reference</Tooltip>
         <Popup><strong>{p.name}</strong><br/>{p.latitude.toFixed(5)}, {p.longitude.toFixed(5)}<br/><small>Gazetteer place position only, not a crime or forecast point.<br/>{p.coverage_state?.replaceAll("_"," ")||"Coverage unknown"}</small></Popup>
       </CircleMarker>)}
-      <MapControls source={source} country={country} point={point} units={units}/>
+      <StreetReference/><MapControls source={source} country={country} point={point} units={units}/>
     </MapContainer>
     {geometryError&&<p className="map-geometry-status">Offline geography unavailable in this browser. Online reference tiles requested.</p>}
     {!geometryError&&units.length===0&&<p className="map-geometry-status">Loading bundled world geometry…</p>}
