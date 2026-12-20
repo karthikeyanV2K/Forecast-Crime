@@ -121,3 +121,50 @@ not unlimited archival: production limits, Worker compression CPU cost,
 and actual long-term growth need monitoring; no paid storage is enabled.
 Deploy Worker first, then Render, then manually refresh and verify the
 global-hourly view. No production database write was performed here.
+
+## Global geographic explorer and subnational records
+
+The public read-only `GET /api/world-coverage` geographic catalog uses pinned
+ISO 3166 country/subdivision codes and GeoNames cities15000 (population over
+15,000 plus included administrative seats). Local validation produced 249
+ISO countries/territories, 5,046 subdivisions and 34,006 populated-place
+catalog entries (including separately labeled non-ISO Kosovo). Search and
+paging are bounded by country; `?country=CO&q=Medellin&offset=0&limit=100`
+is an example. Coordinates are the gazetteer's place reference locations,
+not crime locations. Catalog presence does not prove crime coverage; every
+physical island, village, street and locality is not in this inventory.
+GeoNames attribution and licensing metadata accompany the API.
+
+Nine independently saved subnational report views add Eurostat's official
+police-recorded offence series (NUTS levels 1/2/3) and Colombia Ministerio
+de Defensa annual department/municipality victim counts. The live local
+Eurostat checks returned 146,564 numeric observations in 12,440
+category-region series spanning 1,856 region codes in 35 reporting countries;
+5,804 series qualified for the annual forecast model. NUTS 1/2/3 levels
+overlap and must not be summed. Island geography follows the provider
+labels and distinct NUTS codes; overseas territory aliases are explicit,
+never guessed from names. Source: https://doi.org/10.2908/crim_gen_reg.
+
+Colombia: two official grouped report runs, homicide and personal injury,
+cover 1,141 and 1,149 department/municipality series, respectively; 51
+and 174 eligible annual forecasts. Control counts and total victims were
+verified before/after retrieval. 2,039 and 5,308 complete-month annual
+observations passed normalization; other region-years lack all twelve
+reported months and remain unknown. Provider raw records overlap categories
+and geographic levels, so do not sum regional series. Source links:
+https://www.datos.gov.co/d/m8fd-ahd9 and https://www.datos.gov.co/d/jr6v-i33g.
+
+All new regional report views use existing weekly source-hash checks,
+immutable forecast issuance retention, gzip/base64 storage and the capacity
+guard. The SQL migration `cloudflare/coverage-audit.sql` is additive,
+optional, and also automatically applied through authenticated init. The
+public `/api/hourly/coverage-audit` returns current derived evidence by view
+and identifies unpublished or pending-index snapshots. Admin-only
+`POST /api/hourly/coverage-backfill?view=...` indexes an already published
+snapshot, without modifying original issuance; the storage API exposes
+capacity diagnostics to the service credential. No live storage mutations
+were performed during development.
+
+A worldwide gazetteer and annual regional data do not imply worldwide
+hourly/H3 forecasts. The existing hourly/cell layer is only available where
+timestamped, geocoded official data pass completeness requirements.

@@ -1,8 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { fmtNum, shortDate } from "./AppParts";
-import type { ObservationSnapshot } from "./ObservedMap";
+import type { CountryStatus, PlaceReference, ObservationSnapshot } from "./ObservedMap";
 import NewsFeed, { type Headlines } from "./NewsFeed";
-import { NATIONAL_VIEWS, nationalSeries, hourlySeries, type HourlySnapshot, type NationalKey, type NationalSnapshot, dailySeries, ForecastList, ComparisonPanel, CalculationChart, RetrainPanel, type GlobalSnapshot, type Series } from "./GlobalAnalysis";
+import CoverageExplorer from "./CoverageExplorer";
+import { REGIONAL_VIEWS, type RegionalKey, NATIONAL_VIEWS, nationalSeries, hourlySeries, type HourlySnapshot, type NationalKey, type NationalSnapshot, dailySeries, ForecastList, ComparisonPanel, CalculationChart, RetrainPanel, type GlobalSnapshot, type Series } from "./GlobalAnalysis";
 
 const ObservedMap = lazy(() => import("./ObservedMap"));
 const btn = "monitor-button";
@@ -18,7 +19,7 @@ type Views = { latest: Chicago; sf: SF; verified: Compared[]; headlines: Headlin
 type Key = keyof Views;
 type Read = { [K in Key]?: { value?: Views[K]; error?: string } };
 type Job = { state: string; trigger?: "scheduled" | "manual"; current?: string; sources?: Record<string, string>; cities?: Record<string, string>; error?: string; finished_at?: string };
-const keys: Key[] = ["latest", "sf", "verified", "headlines", "regions", "observed", "global", "global-hourly", ...NATIONAL_VIEWS];
+const keys: Key[] = ["latest", "sf", "verified", "headlines", "regions", "observed", "global", "global-hourly"];
 const names: Record<string, string> = { latest: "Chicago", sf: "San Francisco", chicago: "Chicago", verified: "Scoring", headlines: "Crime-related headlines", regions: "UK monthly areas", observed: "Official H3 map", global: "Global daily models" };
 
 async function request(path: string, init: RequestInit = {}) {
@@ -42,7 +43,12 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState("all");
-  const [mapMode,setMapMode]=useState<"observed"|"forecast">("observed");
+  const [mapMode,setMapMode]=useState<"observed"|"forecast"|"coverage">("coverage");
+  const [country,setCountry]=useState("");
+  const [point,setPoint]=useState<PlaceReference>();
+  const [places,setPlaces]=useState<PlaceReference[]>([]);
+  const [regional,setRegional]=useState<RegionalKey|"">("");
+  const [regionalLoading,setRegionalLoading]=useState(false);
   const [analysisKey, setAnalysisKey] = useState("");
   const [notify, setNotify] = useState(false);
   const [notificationText, setNotificationText] = useState("");
@@ -69,6 +75,19 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
     } finally { fetching.current = false; }
   }, []);
 
+  const loadAnnual = useCallback(async () => {
+    await Promise.allSettled(NATIONAL_VIEWS.map(async key=>{
+      try {const value=await request("/api/hourly/"+key);setReads(old=>({...old,[key]:{value}}))}
+      catch(e){setReads(old=>({...old,[key]:{value:old[key]?.value,error:e instanceof Error?e.message:"Read failed"}}))}
+    }));
+  }, []);
+  const loadRegional=useCallback(async (key:RegionalKey)=>{
+    setRegionalLoading(true);
+    try {const value=await request("/api/hourly/"+key);setReads(old=>({...old,[key]:{value}}))}
+    catch(e){setReads(old=>({...old,[key]:{value:old[key]?.value,error:e instanceof Error?e.message:"Read failed"}}))}
+    finally{setRegionalLoading(false)}
+  },[]);
+  useEffect(()=>{if(regional&&!reads[regional]?.value)void loadRegional(regional)},[regional,loadRegional]);
   const loadStatus = useCallback(async () => {
     try {
       setJob(await request("/api/hourly/refresh-status"));
@@ -77,12 +96,12 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
   }, []);
 
   useEffect(() => {
-    void load(); void loadStatus();
+    void load(); void loadStatus(); void loadAnnual();
     const dataTimer = window.setInterval(load, 60_000);
     const statusTimer = window.setInterval(loadStatus, 8000);
     return () => { window.clearInterval(dataTimer); window.clearInterval(statusTimer); };
-  }, [load, loadStatus]);
-  useEffect(() => { if (job?.finished_at) void load(); }, [job?.finished_at, load]);
+  }, [load, loadStatus, loadAnnual]);
+  useEffect(() => { if (job?.finished_at) {void load();void loadAnnual();if(regional)void loadRegional(regional)} }, [job?.finished_at, load, loadAnnual]);
 
   const run = async (mode: "check" | "all" | "cities" | "maintenance") => {
     if (adminToken.length < 32) { setMessage("Unlock with your existing Render admin token at the top of the page. It stays in page memory."); return; }
@@ -125,6 +144,7 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
     ...daily,
     ...hourlySeries(hourly),
     ...NATIONAL_VIEWS.flatMap(view=>nationalSeries(view, reads[view]?.value)),
+    ...(regional?nationalSeries(regional,reads[regional]?.value):[]),
     ...(c ? [{key:"hourly:chicago",name:"Chicago",country:"United States",frequency:"hourly",state:c.expired?"expired":"issued",unit:"Reported incidents",
       forecast:{target:c.target_hour,expected:c.expected_incidents,observed:null},
       history:(reads.verified?.value || []).filter(r=>r.status==="compared_with_published_counts").map(r=>({target:r.target_hour,expected:r.expected_incidents,observed:r.observed,error:r.observed-r.expected_incidents}))}] : []),
@@ -134,7 +154,18 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
     ...Object.entries(regions?.areas || {}).map(([name,r])=>({key:"monthly:"+name,name,country:"United Kingdom",frequency:"monthly",state:"unvalidated estimate",unit:"Police reports",forecast:{target:regions!.target,expected:r.estimate,observed:null},history:[],dataNote:"Monthly model, not hourly"})),
     ...Object.entries(atlas?.sources || {}).filter(([key])=>!daily.some(d=>d.key==="daily:"+key)).map(([key,l])=>({key:"coverage:"+key,name:l.city,country:l.country,frequency:"observation only",state:l.state,unit:"Official sample reports",history:[],reason:"No published daily forecast",url:l.source_url})),
   ];
-  const active = analysisKey ? series.find(l=>l.key===analysisKey) : (series.find(l=>l.key.startsWith("daily:") && l.forecast) || series.find(l=>l.forecast) || series[0]);
+  const matchesCountry=(l:Series,code:string)=>!code||l.countryCode===code||l.territoryCode===code||(!l.countryCode&&((code==="US"&&l.country==="United States")||(code==="GB"&&l.country==="United Kingdom")));
+  const selectedSeries=series.find(l=>l.key===analysisKey&&matchesCountry(l,country));
+  const active=selectedSeries||series.find(l=>matchesCountry(l,country)&&l.forecast)||series.find(l=>matchesCountry(l,country));
+  const changeCountry=(code:string)=>{setCountry(code);setSelected("all");setAnalysisKey("");setPoint(undefined)};
+  const countryStatus:CountryStatus={};
+  for(const l of series)if(l.frequency==="annual"&&l.countryCode){
+    const state=l.state==="forecast_available"?"forecast":l.state==="historical_only"&&l.observations?.length?"history":l.state==="retained_after_error"?"retained":"unverified";
+    for(const code of new Set([l.countryCode,l.territoryCode].filter(Boolean) as string[])){
+      const order=["unverified","retained","history","forecast"];
+      if(order.indexOf(state)>order.indexOf(countryStatus[code]||"unverified"))countryStatus[code]=state;
+    }
+  }
   const selectSeries = (key:string) => { setAnalysisKey(key); const mapKey=key.split(":")[1]; if (atlas?.sources[mapKey]) setSelected(mapKey); else if (key.startsWith("unsupported:")) setSelected("all"); };
   const upcoming = [
     c && { name: "Chicago", key: c.target_hour, target: `${shortDate(c.target_hour)} CT`, count: c.expected_incidents, expired: c.expired },
@@ -172,17 +203,18 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
   return <section className={panel} aria-label="Public forecast engine">
     <div className="monitor-intro" id="public-overview">
       <div><h2>Global forecast operations</h2><p>Official reports, forecast errors and model retraining by location.</p></div>
-      <div className="monitor-actions"><button className={btn} onClick={() => { void load(); void loadStatus(); }}>Read saved data</button><a href="/hourly#audit" className={btn}>Forecast audit</a></div>
+      <div className="monitor-actions"><button className={btn} onClick={() => { void load(); void loadStatus();void loadAnnual();if(regional)void loadRegional(regional); }}>Read saved data</button><a href="/hourly#audit" className={btn}>Forecast audit</a></div>
     </div>
     <div className="command-grid">
     <div className="command-left">
     <section className={card} id="live-map">
-      <div className="monitor-heading"><div><h2>Official report map</h2><p>{mapMode==="forecast"?"Daily forecast coverage":"Observed aggregate coverage"}</p></div><span className="monitor-tag">H3 cells</span></div>
+      <div className="monitor-heading"><div><h2>Official report map</h2><p>{mapMode==="forecast"?"Daily forecast coverage":mapMode==="coverage"?"Country and territory data availability":"Observed aggregate coverage"}</p></div><span className="monitor-tag">H3 cells</span></div>
       <p className="text-sm text-slate-300">Approx. 460 m cell edge. Zoom to inspect aggregate counts. Uncovered areas are unknown; cells never identify individual incidents.</p>
-      <label className="map-filter">Map coverage<select value={selected} onChange={e => {setSelected(e.target.value); const key="daily:"+e.target.value; if (series.some(l=>l.key===key)) setAnalysisKey(key);}}><option value="all">World map</option>{Object.entries(mapData?.sources || {}).map(([key, source]) => <option key={key} value={key}>{source.city}</option>)}</select></label>
-      <label className="map-filter">Map layer<select value={mapMode} onChange={e=>{setMapMode(e.target.value as "observed"|"forecast");setSelected("all")}}><option value="observed">Published observations</option><option value="forecast">Daily H3 estimates</option></select></label>
-      <div className="observed-map-frame"><Suspense fallback={<p>Loading map…</p>}><ObservedMap data={mapData} selected={selected} forecast={mapMode==="forecast"} /></Suspense></div>
-      <div className="map-legend"><span><i />{mapMode==="forecast"?"Daily estimated counts":"Official sampled area"}</span><span>Tap coverage marker to zoom · use + / −</span></div>
+      {mapMode!=="coverage"&&<label className="map-filter">Map coverage<select value={selected} onChange={e => {setSelected(e.target.value); const key="daily:"+e.target.value; if (series.some(l=>l.key===key)) setAnalysisKey(key);}}><option value="all">World map</option>{Object.entries(mapData?.sources || {}).map(([key, source]) => <option key={key} value={key}>{source.city}</option>)}</select></label>}
+      <label className="map-filter">Map layer<select value={mapMode} onChange={e=>{setMapMode(e.target.value as "observed"|"forecast"|"coverage");setSelected("all")}}><option value="coverage">Global data coverage</option><option value="observed">Published observations</option><option value="forecast">Daily H3 estimates</option></select></label>
+      <div className="observed-map-frame"><Suspense fallback={<p>Loading map…</p>}><ObservedMap data={mapData} selected={selected} forecast={mapMode==="forecast"} coverage={mapMode==="coverage"} country={country} countryStatus={countryStatus} onCountry={changeCountry} point={point} places={places} /></Suspense></div>
+      <div className="map-legend">{mapMode==="coverage"?<><span><i style={{background:"#24af9c"}}/>Annual estimate</span><span><i style={{background:"#6791d1"}}/>History</span><span><i style={{background:"#af8b65"}}/>Retained</span><span><i style={{background:"#43586b"}}/>Unverified / not loaded</span></>:<span><i />{mapMode==="forecast"?"Daily estimated counts":"Official sampled area"}</span>}<span>Zoom using + / −</span></div>
+      {mapMode==="coverage"&&<CoverageExplorer country={country} onCountry={changeCountry} onPlace={setPoint} onPlaces={setPlaces}/>}
       {mapMode==="forecast" && <p className="monitor-meta">Daily estimated provider counts for eligible resolution-8 cells only. No exact event or individual prediction. {readError(reads["global-hourly"])}</p>}
       {mapMode==="observed" && (atlas ? <>
         <p className="text-sm text-slate-300 mt-2">{readError(reads.observed)} · collected {shortDate(atlas.fetched_at)} UTC · up to {atlas.row_limit.toLocaleString()} rows per source over {atlas.window_days} days</p>
@@ -199,7 +231,8 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
       <CalculationChart series={active} />
     </div>
     <aside className="command-right">
-      <ForecastList series={series} selected={active?.key || ""} onSelect={selectSeries} />
+      <section className={card}><h2>Regional official reports</h2><label className="map-filter">Regional dataset<select value={regional} onChange={e=>{setRegional(e.target.value as RegionalKey|"");setAnalysisKey("")}}><option value="">Choose a report</option>{REGIONAL_VIEWS.map(v=><option value={v} key={v}>{v.replace("regional-","").replaceAll("-"," ")}</option>)}</select></label>{regional&&<><p className="monitor-meta">{regionalLoading?"Loading regional report…":readError(reads[regional])} · only selected report is loaded; annual geographic levels overlap.</p><button className={btn} onClick={()=>void loadRegional(regional)} disabled={regionalLoading}>Read regional report</button></>}</section>
+      <ForecastList series={series} selected={active?.key || ""} onSelect={selectSeries} country={country} onCountry={changeCountry} />
       <ComparisonPanel series={active} />
       <RetrainPanel series={active} jobState={job ? stateName(job.state) : "Unknown"} />
       <details className={card}><summary className="monitor-summary">Hourly and H3 source coverage</summary><p className="monitor-meta">{readError(reads["global-hourly"])}. All other locations require verified timestamped records.</p>{Object.entries(hourly?.locations||{}).map(([key,l])=><p key={key} className="monitor-meta">{l.name} · {l.state.replaceAll("_"," ")} · {fmtNum(l.source_rows)} source rows · {l.h3?Object.keys(l.h3.cells).length:"—"} eligible H3 cells</p>)}{Object.entries(hourly?.unsupported||{}).map(([key,reason])=><p className="monitor-meta" key={key}>{key} · {reason}</p>)}</details>
@@ -225,7 +258,7 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
         <button className={btn} disabled={busy || running} onClick={() => run("cities")}>Refresh cities only</button>
         <button className={btn} disabled={busy || running} onClick={() => run("check")}>Initialize / check D1</button>
         <button className={btn} disabled={busy || running || !adminToken} onClick={() => run("maintenance")}>Prune expired cache (up to 10)</button>
-        <button className={btn} onClick={() => { void load(); void loadStatus(); }}>Read saved data</button>
+        <button className={btn} onClick={() => { void load(); void loadStatus();void loadAnnual();if(regional)void loadRegional(regional); }}>Read saved data</button>
       </div>
       <div className="mt-3 text-sm space-y-1" role="status">
         <p className="font-medium">Refresh: {job ? stateName(job.state) : "Unknown"}{job?.trigger ? ` · ${job.trigger}` : ""}{job?.current ? ` · ${names[job.current] || job.current}` : ""}</p>

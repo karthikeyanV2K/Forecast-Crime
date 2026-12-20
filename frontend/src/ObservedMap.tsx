@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
-import { CircleMarker, MapContainer, Polygon, Popup, TileLayer, useMap, useMapEvents } from "react-leaflet";
+import { useEffect, useMemo, useState } from "react";
+import { CircleMarker, MapContainer, Polygon, Popup, TileLayer, Tooltip, useMap, useMapEvents } from "react-leaflet";
 import { latLngBounds } from "leaflet";
+import { worldGeography, type MapUnit } from "./WorldGeography";
 import "leaflet/dist/leaflet.css";
 
 export type Cell = { h3: string; count: number; lat: number; lon: number; boundary: [number, number][] };
@@ -15,72 +16,124 @@ export type ObservationSnapshot = {
   fetched_at: string; resolution: number; window_days: number; row_limit: number; min_cell_count: number;
   sources: Record<string, ObservationSource>;
 };
-
-function ZoomToSource({ source }: { source?: ObservationSource }) {
-  const map = useMap();
-  const key = source?.source;
-  useEffect(() => {
-    if (!source) { map.setView([20, 0], 2); return; }
-    const pts = source.cells.map(c => [c.lat, c.lon] as [number, number]);
-    if (pts.length) map.fitBounds(latLngBounds(pts), { padding: [25, 25], maxZoom: 12 });
-    // Do not interrupt panning when a snapshot is read again.
+export type CoverageState="forecast"|"history"|"retained"|"unverified";
+export type CountryStatus=Record<string,CoverageState>;
+export type PlaceReference={id:string;name:string;latitude:number;longitude:number;source_url?:string;coverage_state?:string};
+const PALETTE:Record<CoverageState,string>={forecast:"#24af9c",history:"#6791d1",retained:"#af8b65",unverified:"#43586b"};
+const STATE_LABEL:Record<CoverageState,string>={forecast:"Annual estimate available",history:"Published annual history",retained:"Earlier series retained",unverified:"No verified annual series in current read"};
+const validPosition=([lat,lon]:[number,number])=>Number.isFinite(lat)&&Number.isFinite(lon)&&Math.abs(lat)<=90&&Math.abs(lon)<=180;
+const validCell=(c:Cell)=>validPosition([c.lat,c.lon])&&Number.isFinite(c.count)&&c.count>=0&&Array.isArray(c.boundary)&&c.boundary.length>=3&&c.boundary.every(validPosition);
+function ZoomToSelection({source,country,point,units}:{source?:ObservationSource;country:string;point?:PlaceReference;units:MapUnit[]}){
+  const map=useMap();
+  const unit=units.find(u=>u.code===country);
+  const signature=point?.id||source?.source||unit?.code||"all";
+  useEffect(()=>{
+    if(point&&validPosition([point.latitude,point.longitude]))map.setView([point.latitude,point.longitude],9);
+    else if(source?.cells.some(validCell))map.fitBounds(latLngBounds(source.cells.filter(validCell).map(c=>[c.lat,c.lon])),{padding:[25,25],maxZoom:12});
+    else if(unit)map.setView(unit.center,3);
+    else map.setView([15,0],2);
+    // A background refresh must not reset the user's panning and zoom.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, map]);
+  },[signature,map]);
   return null;
 }
 
-function CoverageMarkers({ sources }: { sources: ObservationSource[] }) {
-  const map = useMap();
-  const [zoom, setZoom] = useState(map.getZoom());
-  useMapEvents({ zoomend: () => setZoom(map.getZoom()) });
-  if (zoom > 7) return null;
-  return <>{sources.filter(s => s.cells.length).map(s => {
-    const bounds = latLngBounds(s.cells.map(c => [c.lat, c.lon] as [number, number]));
-    return <CircleMarker key={s.source} center={bounds.getCenter()} radius={7}
-      pathOptions={{ color: "#fff", fillColor: "#38bdf8", fillOpacity: 0.8 }}
-      eventHandlers={{ click: () => map.fitBounds(bounds, { padding: [25, 25], maxZoom: 12 }) }}>
+function CoverageMarkers({sources}:{sources:ObservationSource[]}){
+  const map=useMap();
+  const [zoom,setZoom]=useState(map.getZoom());
+  useMapEvents({zoomend:()=>setZoom(map.getZoom())});
+  if(zoom>7)return null;
+  return <>{sources.map(s=>{
+    const cells=s.cells.filter(validCell);
+    if(!cells.length)return null;
+    const bounds=latLngBounds(cells.map(c=>[c.lat,c.lon]));
+    return <CircleMarker key={s.source} center={bounds.getCenter()} radius={8}
+      pathOptions={{color:"#fff",fillColor:s.state==="retained_after_error"?"#af8b65":"#38bdf8",fillOpacity:.9}}
+      eventHandlers={{click:()=>map.fitBounds(bounds,{padding:[25,25],maxZoom:12})}}>
+      <Tooltip>{s.city} · {cells.length} aggregate cells · zoom to inspect</Tooltip>
     </CircleMarker>;
   })}</>;
 }
 
-function MapControls({ source }: { source?: ObservationSource }) {
-  const map = useMap();
-  useEffect(() => {
-    const observer = new ResizeObserver(() => map.invalidateSize({ pan: false }));
+function MapControls({source,country,point,units}:{source?:ObservationSource;country:string;point?:PlaceReference;units:MapUnit[]}){
+  const map=useMap();
+  useEffect(()=>{
+    const observer=new ResizeObserver(()=>map.invalidateSize({pan:false}));
     observer.observe(map.getContainer());
-    return () => observer.disconnect();
-  }, [map]);
-  return <button type="button" className="map-reset" onClick={() => {
-    const points = source?.cells.map(c => [c.lat, c.lon] as [number, number]) || [];
-    if (points.length) map.fitBounds(latLngBounds(points), { padding: [25, 25], maxZoom: 12 });
-    else map.setView([20, 0], 2);
+    return()=>observer.disconnect();
+  },[map]);
+  return <button type="button" className="map-reset" onClick={()=>{
+    const cells=source?.cells.filter(validCell)||[];
+    if(point&&validPosition([point.latitude,point.longitude]))map.setView([point.latitude,point.longitude],9);
+    else if(cells.length)map.fitBounds(latLngBounds(cells.map(c=>[c.lat,c.lon])),{padding:[25,25],maxZoom:12});
+    else if(country&&units.find(u=>u.code===country))map.setView(units.find(u=>u.code===country)!.center,3);
+    else map.setView([15,0],2);
   }}>Reset view</button>;
 }
 
-function AggregateCells({ sources, forecast }: { sources: ObservationSource[]; forecast?:boolean }) {
-  const map = useMap();
-  const [zoom, setZoom] = useState(map.getZoom());
-  useMapEvents({ zoomend: () => setZoom(map.getZoom()) });
-  if (zoom <= 7) return null;
-  return <>{sources.flatMap(s => s.cells.map(cell => <Polygon key={`${s.source}-${cell.h3}`} positions={cell.boundary}
-      pathOptions={{ color: s.state === "retained_after_error" ? "#94a3b8" : "#38bdf8", fillOpacity: Math.min(0.82, 0.21 + cell.count / 24), weight: 1 }}>
-      <Popup><strong>{s.city} · {forecast?"daily aggregate estimate":"reported crime sample"}</strong><br />
-        {cell.count} {forecast?"expected provider records":"reports"} in this aggregate H3 cell<br />
-        {s.since || "—"} to {s.latest_report_date || "—"}<br />
-        <small>{forecast?"Estimated aggregate, not an exact event or location.":"Not an exact crime location or a forecast."}</small></Popup>
-    </Polygon>))}</>;
+function AggregateCells({sources,forecast,selected}:{sources:ObservationSource[];forecast?:boolean;selected:boolean}){
+  const map=useMap();
+  const [zoom,setZoom]=useState(map.getZoom());
+  useMapEvents({zoomend:()=>setZoom(map.getZoom())});
+  if(zoom<=7&&!selected)return null;
+  return <>{sources.flatMap(s=>s.cells.filter(validCell).map(cell=><Polygon key={s.source+"-"+cell.h3} positions={cell.boundary}
+    pathOptions={{color:s.state==="retained_after_error"?"#af8b65":forecast?"#5ae0ae":"#38bdf8",fillOpacity:Math.min(.8,.25+Math.sqrt(cell.count)/9),weight:1}}>
+    <Popup><strong>{s.city} · {forecast?"daily aggregate estimate":"reported incident sample"}</strong><br/>
+      {cell.count.toLocaleString("en",{maximumFractionDigits:3})} {forecast?"expected provider records":"sampled reports"}<br/>
+      {s.since||"—"} to {s.latest_report_date||"—"}<br/>
+      <small>H3 cell {cell.h3}<br/>Cell center {cell.lat.toFixed(4)}, {cell.lon.toFixed(4)}<br/>Aggregate only, not an exact incident address or predicted event.{s.state==="retained_after_error"?" Earlier saved data.":""}</small>
+    </Popup>
+  </Polygon>))}</>;
 }
 
-export default function ObservedMap({ data, selected, forecast }: { data?: ObservationSnapshot; selected: string; forecast?:boolean }) {
-  const source = data?.sources[selected];
-  const visible = source ? [source] : Object.values(data?.sources || {});
-  return <MapContainer center={[20, 0]} zoom={2} minZoom={2} maxZoom={16} scrollWheelZoom={false} style={{ height: "100%", width: "100%" }} className="rounded-xl" worldCopyJump>
-    <TileLayer url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
-      attribution="Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ" maxZoom={16} />
-    <TileLayer url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}" maxZoom={16} />
-    <ZoomToSource source={source} />
-    <CoverageMarkers sources={visible} />
-    <AggregateCells sources={visible} forecast={forecast} />
-    <MapControls source={source} />
-  </MapContainer>;
+function WorldLayer({units,status,country,onCountry,coverage}:{units:MapUnit[];status:CountryStatus;country:string;onCountry?:(code:string)=>void;coverage:boolean}){
+  const map=useMap();
+  const [zoom,setZoom]=useState(map.getZoom());
+  useMapEvents({zoomend:()=>setZoom(map.getZoom())});
+  // Keep compact offline geography as a reference under H3 cells. Detailed
+  // third-party tiles are optional and only used after local zoom.
+  return <>{units.map((u,i)=>{
+    const state=status[u.code]||"unverified";
+    const selected=country===u.code&&!!country;
+    const color=coverage?PALETTE[state]:"#425b71";
+    const label=coverage?STATE_LABEL[state]:"Geographic reference only";
+    const click=()=>{if(u.code)onCountry?.(u.code);};
+    const opts={color:selected?"#def5ff":"#263f50",weight:selected?2:.7,fillColor:color,fillOpacity:coverage?.92:.48};
+    return <div key={u.code+u.name+i} style={{display:"contents"}}>{u.polygons.map((ring,j)=><Polygon key={j} positions={ring} pathOptions={opts} eventHandlers={{click}}>
+      <Tooltip>{u.name} · {label}</Tooltip>
+      <Popup><strong>{u.name}</strong><br/>{label}<br/><small>National status is not a city or island-level forecast. Map unit boundaries are approximate.</small></Popup>
+    </Polygon>)}
+    {!u.polygons.length&&validPosition(u.center)&&<CircleMarker center={u.center} radius={selected?7:3.5} pathOptions={{color:selected?"#fff":color,fillColor:color,fillOpacity:.9,weight:1}} eventHandlers={{click}}>
+      <Tooltip>{u.name} · {label}</Tooltip><Popup><strong>{u.name}</strong><br/>{label}<br/><small>Representative map location, not an incident.</small></Popup>
+    </CircleMarker>}
+    </div>;
+  })}
+  {zoom>=6&&<TileLayer url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}" attribution="Tiles © Esri, HERE, Garmin" maxZoom={16}/>}
+  </>;
+}
+
+export default function ObservedMap({data,selected,forecast,coverage=false,country="",countryStatus={},onCountry,point,places=[]}:{data?:ObservationSnapshot;selected:string;forecast?:boolean;coverage?:boolean;country?:string;countryStatus?:CountryStatus;onCountry?:(code:string)=>void;point?:PlaceReference;places?:PlaceReference[]}){
+  const [units,setUnits]=useState<MapUnit[]>([]);
+  const [geometryError,setGeometryError]=useState(false);
+  useEffect(()=>{let active=true;void worldGeography().then(v=>{if(active)setUnits(v)}).catch(()=>{if(active)setGeometryError(true)});return()=>{active=false}},[]);
+  const source=data?.sources[selected];
+  const visible=source?[source]:Object.values(data?.sources||{});
+  const validPlaces=useMemo(()=>places.filter(p=>validPosition([p.latitude,p.longitude])).slice(0,200),[places]);
+  return <div className="world-map-container" aria-label="Interactive world geographic coverage map">
+    <MapContainer center={[15,0]} zoom={2} minZoom={1} maxZoom={16} scrollWheelZoom={false} style={{height:"100%",width:"100%"}} className="rounded-xl" worldCopyJump>
+      <WorldLayer units={units} status={countryStatus} country={country} onCountry={onCountry} coverage={coverage}/>
+      {geometryError&&<TileLayer url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}" attribution="Tiles © Esri" maxZoom={16}/>}
+      <ZoomToSelection source={source} country={country} point={point} units={units}/>
+      <CoverageMarkers sources={coverage?[]:visible}/>
+      <AggregateCells sources={coverage?[]:visible} forecast={forecast} selected={!!source}/>
+      {coverage&&validPlaces.map(p=><CircleMarker key={p.id} center={[p.latitude,p.longitude]} radius={point?.id===p.id?7:4} pathOptions={{color:"#e2c27a",fillColor:"#e2c27a",fillOpacity:.9,weight:1}}>
+        <Tooltip>{p.name} · gazetteer reference</Tooltip>
+        <Popup><strong>{p.name}</strong><br/>{p.latitude.toFixed(5)}, {p.longitude.toFixed(5)}<br/><small>Gazetteer place position only, not a crime or forecast point.<br/>{p.coverage_state?.replaceAll("_"," ")||"Coverage unknown"}</small></Popup>
+      </CircleMarker>)}
+      <MapControls source={source} country={country} point={point} units={units}/>
+    </MapContainer>
+    {geometryError&&<p className="map-geometry-status">Offline geography unavailable in this browser. Online reference tiles requested.</p>}
+    {!geometryError&&units.length===0&&<p className="map-geometry-status">Loading bundled world geometry…</p>}
+    <span className="map-source-credit">© Natural Earth public domain · GeoNames CC BY 4.0</span>
+  </div>;
 }

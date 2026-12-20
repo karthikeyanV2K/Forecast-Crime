@@ -345,3 +345,113 @@ test("atlas capacity guard refuses new writes without touching archives",async()
  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_issuance").get().n,1);
  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_snapshot WHERE view='global-hourly'").get().n,0);
 });
+
+test("regional views use the same authenticated immutable, compressed storage and job allowlist", async () => {
+  const {call,sql}=fixture();
+  await call("/api/storage/init","POST",{});
+  const names=["regional-europe","regional-europe-assault","regional-europe-robbery","regional-europe-burglary",
+    "regional-europe-residential-burglary","regional-europe-theft","regional-europe-motor-theft",
+    "regional-colombia-homicide","regional-colombia-injury"];
+  const value={fetched_at:"2026-12-18T12:00:00Z",locations:{territory:{country_code:"FR",state:"historical_only",history:Array(3000).fill([2017,14])}}};
+  for(const name of names){
+    const batch={archive:[],views:{[name]:value}};
+    assert.equal((await call("/api/storage/publish","POST",batch,false)).status,401);
+    assert.equal((await call("/api/storage/publish","POST",batch)).status,200);
+    assert.deepEqual(await (await call("/api/hourly/"+name,"GET",undefined,false)).json(),value);
+    const row=(await (await call("/api/storage/view?view="+name)).json()).snapshot;
+    assert.deepEqual(JSON.parse(row.payload),value);
+    assert.ok(sql.prepare("SELECT payload FROM forecast_payload WHERE sha256=?").get(row.sha256).payload.startsWith("gz1:"));
+  }
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_snapshot").get().n,names.length);
+  assert.throws(()=>sql.exec("DELETE FROM forecast_snapshot WHERE view='regional-europe'"),/immutable snapshot/);
+  const status={state:"running",started_at:"2026-12-20T12:00:00+00:00",trigger:"manual",current:names[0],sources:Object.fromEntries(names.map(n=>[n,"saved_and_verified"]))};
+  assert.equal((await call("/api/storage/job-status","POST",status)).status,200);
+  assert.equal((await call("/api/storage/publish","POST",{archive:[],views:{"regional-europe-fake":value}})).status,400);
+  assert.equal((await call("/api/storage/publish","POST",{archive:[],views:{"regional-europe":{locations:{},fetched_at:"invalid"}}})).status,400);
+});
+
+test("coverage distinguishes unsupported, stale, observed and forecast data, and out-of-order imports cannot regress it", async()=>{
+  const {call,sql}=fixture();
+  await call("/api/storage/init","POST",{});
+  let response=await (await call("/api/hourly/coverage-audit","GET",undefined,false)).json();
+  const get=(view)=>response.views.find(r=>r.view===view);
+  assert.equal(get("regional-colombia-homicide").state,"unpublished");
+  assert.equal(get("regional-colombia-homicide").summary,null);
+  const latest={fetched_at:"2026-12-19T12:00:00Z",locations:{
+    chicago:{country_code:"US",state:"forecast_available",forecast:{target:"2026-12-21",expected:0},source_rows:200,
+      h3:{state:"forecast_available",cells:{a:{expected:0},b:{expected:11},c:{expected:null}}}},
+    seattle:{country_code:"US",state:"historical_only",history:[[2024,0]]},
+    unknown:{country_code:"MX",state:"insufficient_or_unavailable"},
+    sf:{state:"retained_after_error",forecast:{target:"2026-12-18",expected:10}},
+    malformed:{state:"forecast_available",forecast:{target:"2026-12-20",expected:null}},
+    observed:{country_code:"CA",state:"observed_only",source_rows:30},
+  }};
+  assert.equal((await call("/api/storage/publish","POST",{archive:[],views:{"global-hourly":latest}})).status,200);
+  response=await (await call("/api/hourly/coverage-audit","GET",undefined,false)).json();
+  const newest=get("global-hourly");
+  assert.equal(newest.state,"indexed");
+  assert.match(newest.snapshot_sha,/^[a-f0-9]{64}$/);
+  assert.deepEqual(newest.summary,{unit:"locations",total:6,forecast_available:1,historical_only:1,retained:1,withheld:1,
+    observed_only:1,unknown:1,h3_forecast_cells:2,countries_with_data:["CA","US"],source_rows:230});
+  const old={fetched_at:"2026-12-17T12:00:00Z",locations:{}};
+  assert.equal((await call("/api/storage/publish","POST",{archive:[],views:{"global-hourly":old}})).status,200);
+  response=await (await call("/api/hourly/coverage-audit","GET",undefined,false)).json();
+  assert.deepEqual(get("global-hourly"),newest);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_coverage_audit").get().n,1);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_snapshot WHERE view='global-hourly'").get().n,2);
+  assert.equal((await call("/api/hourly/coverage-audit","POST",{},false)).status,405);
+});
+
+test("coverage migration is additive, explicit historical backfill requires auth and verifies original hashes",async()=>{
+  const {call,sql}=fixture();
+  await call("/api/storage/init","POST",{});
+  const value={fetched_at:"2026-12-19T12:00:00Z",locations:{aruba:{country_code:"AW",state:"historical_only",history:[[2024,0]]}}};
+  await call("/api/storage/publish","POST",{archive:[],views:{"national-homicide":value}});
+  sql.exec("DROP TABLE forecast_coverage_audit"); // simulate pre-migration durable snapshot
+  await call("/api/storage/init","POST",{});
+  let audit=await(await call("/api/hourly/coverage-audit","GET",undefined,false)).json();
+  assert.equal(audit.views.find(r=>r.view==="national-homicide").state,"pending_index");
+  assert.equal((await call("/api/storage/coverage-backfill","POST",{view:"national-homicide"},false)).status,401);
+  assert.equal((await call("/api/storage/coverage-backfill","POST",{view:"SELECT 1"})).status,400);
+  assert.equal((await call("/api/storage/coverage-backfill","POST",{view:"regional-colombia-homicide"})).status,404);
+  assert.equal((await call("/api/storage/coverage-backfill","POST",{view:"national-homicide"})).status,200);
+  audit=await(await call("/api/hourly/coverage-audit","GET",undefined,false)).json();
+  assert.equal(audit.views.find(r=>r.view==="national-homicide").summary.historical_only,1);
+  assert.deepEqual(audit.views.find(r=>r.view==="national-homicide").summary.countries_with_data,["AW"]);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_snapshot").get().n,1);
+  sql.exec("DROP TRIGGER payload_no_update"); // simulate corruption, not a normal API operation
+  sql.exec("UPDATE forecast_payload SET payload='{}'");
+  assert.equal((await call("/api/storage/coverage-backfill","POST",{view:"national-homicide"})).status,503);
+});
+
+test("storage capacity diagnostics use metadata and preserve regional publication guard",async()=>{
+  const {call}=fixture(399_000_000);
+  await call("/api/storage/init","POST",{});
+  assert.equal((await call("/api/storage/capacity","GET",undefined,false)).status,401);
+  const result=await(await call("/api/storage/capacity")).json();
+  assert.equal(result.database_bytes,399_000_000);
+  assert.equal(result.atlas_budget_bytes,400_000_000);
+  assert.equal(result.conservative_remaining_bytes,0);
+  assert.equal(result.status,"blocked");
+  assert.equal((await call("/api/storage/publish","POST",{archive:[],views:{"regional-colombia-injury":{fetched_at:"2026-12-19T12:00:00Z",locations:{}}}})).status,507);
+  const unknown=fixture();
+  assert.equal((await(await unknown.call("/api/storage/capacity")).json()).status,"unknown");
+});
+
+test("observed H3 samples stay separate from eligible model counts even when low-count cells are suppressed",async()=>{
+  const {call}=fixture();
+  await call("/api/storage/init","POST",{});
+  const observed={fetched_at:"2026-12-19T12:00:00Z",sources:{
+    city:{state:"sampled",sample_rows:12,crime_reports:4,cells:[]},
+    old:{state:"retained_after_error",sample_rows:12,cells:[{h3:"bad-example",count:5}]},
+    empty:{state:"no_usable_reports",cells:[]},
+  }};
+  assert.equal((await call("/api/storage/publish","POST",{archive:[],views:{observed}})).status,200);
+  const audit=await(await call("/api/hourly/coverage-audit","GET",undefined,false)).json();
+  const item=audit.views.find(r=>r.view==="observed").summary;
+  assert.equal(item.observed_only,1);
+  assert.equal(item.retained,1);
+  assert.equal(item.withheld,1);
+  assert.equal(item.forecast_available,0);
+  assert.equal(item.h3_forecast_cells,null);
+});
