@@ -273,3 +273,32 @@ body { background: var(--dashboard-bg); }
 }
 @media (max-width: 350px) { .forecast-city-grid { grid-template-columns: minmax(0,1fr); } }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, *::before, *::after { animation-duration: .01ms !important; } }
+
+/* One operations dashboard: map, news, calculation on left; comparison & model on right. */
+.command-grid { display:grid; grid-template-columns:minmax(0,1.45fr) minmax(0,1fr); gap:16px; align-items:start; }
+.command-left,.command-right { display:grid; gap:16px; min-width:0; }
+.command-right { align-content:start; }
+.location-list { display:grid; gap:5px; max-height:370px; overflow:auto; }
+.location-row { display:flex; justify-content:space-between; align-items:center; text-align:left; gap:8px; min-height:52px; padding:9px; border:1px solid #2e4053; border-radius:9px; background:#0c1724; color:#e8f2fd; cursor:pointer; width:100%; }
+.location-row.active { border-color:#6bbde3; background:#16344a; }
+.location-row strong,.location-row b { display:block; font-size:14px; }
+.location-row small { display:block; font-size:11px; line-height:1.35; color:#a9c0d7; margin-top:3px; }
+.location-row > span:last-child { text-align:right; }
+.comparison-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.comparison-grid > div { padding:11px; border:1px solid #30465a; border-radius:9px; background:#0c1724; }
+.comparison-grid small { font-size:11px; color:#a5bbd1; display:block; }
+.comparison-grid strong { font-size:clamp(18px,2.1vw,25px); color:#d3eefd; display:block; font-variant-numeric:tabular-nums; margin-top:5px; }
+.comparison-result { display:grid; gap:6px; font-size:13px; color:#bbcee1; }
+.comparison-result b { color:#ecf7ff; }
+.chart-legend { display:flex; flex-wrap:wrap; gap:12px; font-size:12px; color:#a5bbd1; }
+.chart-legend span { display:flex; align-items:center; gap:5px; }
+.chart-legend i { width:10px; height:10px; border-radius:2px; }
+.expected-key,.calc-bars i:first-child { background:#57bcf1; }
+.actual-key,.calc-bars i:last-child { background:#55d5ac; }
+.calculation-chart { display:flex; align-items:flex-end; gap:7px; padding:14px 0 0; min-height:175px; overflow-x:auto; }
+.calc-column { flex:1 0 26px; min-width:26px; text-align:center; }
+.calc-bars { height:145px; display:flex; align-items:flex-end; justify-content:center; gap:3px; border-bottom:1px solid #3a4f63; }
+.calc-bars i { width:35%; max-width:19px; border-radius:4px 4px 0 0; display:block; }
+.calc-column small { font-size:9px; color:#b0c4d7; }
+@media (max-width:850px) { .command-grid { grid-template-columns:minmax(0,1fr); } }
+@media (max-width:600px) { .public-nav { grid-template-columns:repeat(5,minmax(0,1fr)); } .public-nav a { font-size:9px; } .command-left,.command-right { gap:12px; } .location-list { max-height:300px; } }

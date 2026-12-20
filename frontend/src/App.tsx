@@ -354,7 +354,7 @@ export default function App() {
     <div className="app-bg min-h-screen">
       <header className="dashboard-header">
         <div className="dashboard-shell dashboard-header-inner">
-          <a className="dashboard-brand" href="/" aria-label="Forecast-Crime home"><span className="dashboard-brand-mark" aria-hidden="true"><Icon name="forecast" className="h-6 w-6" /></span><span><strong>Forecast-Crime</strong><small>Global incident intelligence</small></span></a>
+          <a className="dashboard-brand" href="/" aria-label="Forecast-Crime home"><span className="dashboard-brand-mark" aria-hidden="true"><img src="/favicon.svg" alt="" width="30" height="30" /></span><span><strong>Forecast-Crime</strong><small>Global incident intelligence</small></span></a>
           <div className="dashboard-account">
             {adminToken ? <><span className="monitor-meta">{lastUpdated ? "Updated " + lastUpdated.toLocaleTimeString() : "Admin workspace"}</span><button className={action} onClick={lockWorkspace} disabled={!!busy}>Lock admin</button></> :
               <details className="admin-unlock">
@@ -372,7 +372,7 @@ export default function App() {
           <a href="#city-forecasts"><Icon name="forecast" />Forecasts</a>
           <a href="#live-map"><Icon name="map" />Live map</a>
           <a href="#news-feed"><Icon name="news" />News</a>
-          <a href="#verification"><Icon name="engine" />Verification</a>
+          <a href="#verification"><Icon name="engine" />Verification</a><a href="#retraining"><Icon name="forecast" />Retraining</a>
         </nav>}
         {adminToken && <nav aria-label="Private workspace views" className="private-nav">
           {TABS.map((t) => <button key={t} onClick={() => setTab(t)} aria-current={tab === t ? "page" : undefined}

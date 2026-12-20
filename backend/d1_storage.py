@@ -24,9 +24,11 @@ PATHS = {
     "latest": "latest.json", "sf": "sf/latest.json",
     "verified": "verified.json", "backtest": "backtest.json",
     "issued": "issued.json", "headlines": "headlines.json", "regions": "regions.json",
-    "observed": "observed.json",
+    "observed": "observed.json", "global": "global.json",
 }
 MAX_BODY = 1_800_000
+NATIONAL_VIEWS = ('national-homicide', 'national-violent', 'national-property', 'national-corruption', 'national-trafficking', 'national-environment', 'national-rate')
+PATHS.update({view: view + ".json" for view in (*NATIONAL_VIEWS, "national-index")})
 
 
 class StorageError(RuntimeError):
@@ -109,7 +111,7 @@ class Storage:
         return result
 
     def snapshot(self, view):
-        if view not in {"headlines", "regions", "observed", "backtest"}:
+        if view not in {"headlines", "regions", "observed", "backtest", "global", "national-index", *NATIONAL_VIEWS}:
             raise StorageError("Unsupported atlas view")
         response = self.request("GET", "/api/storage/view?" + urlencode({"view": view}))
         if "snapshot" not in response:
@@ -257,6 +259,35 @@ def refresh_atlas(client, view, root=ROOT):
             hourly.save(path, prior)
         regions.refresh()
         value = json.loads(path.read_text())
+    elif view in NATIONAL_VIEWS:
+        import national_forecasts
+        index = client.snapshot("national-index") or {}
+        checks = dict(index.get("checks", {}))
+        now = datetime.now(timezone.utc)
+        prior = client.snapshot(view)
+        check = checks.get(view)
+        if (prior and check and prior.get("target_year") == now.year + 1
+                and datetime.fromisoformat(check) > now - timedelta(days=7)):
+            return
+        value = national_forecasts.refresh(view, prior, now)
+        if value is not prior:
+            hourly.save(path, value)
+            client.publish([], {view: value})
+        # Small check receipts avoid rewriting unchanged multi-megabyte
+        # national archives on weekly refreshes. No old issuance is deleted.
+        checks[view] = now.isoformat()
+        client.publish([], {"national-index": {"fetched_at": now.isoformat(), "checks": checks}})
+        return
+    elif view == "global":
+        import global_daily
+        prior = client.snapshot(view)
+        # Daily model does not need refitting each hourly atlas refresh.
+        if prior and prior.get("fetched_at", "")[:10] == datetime.now(timezone.utc).date().isoformat():
+            return
+        value = global_daily.refresh(prior)
+        if not any(s["state"] == "forecast_available" for s in value["locations"].values()):
+            raise StorageError("No complete daily count series; prior snapshot retained")
+        hourly.save(path, value)
     elif view == "observed":
         import public_atlas
         value = public_atlas.refresh(client.snapshot(view))
@@ -275,7 +306,8 @@ def refresh(include_atlas=False, progress=None):
     # Independent feed failures must not erase other saved results.
     jobs = [("sf", refresh_city), ("chicago", refresh_city)]
     if include_atlas:
-        jobs += [("headlines", refresh_atlas), ("observed", refresh_atlas), ("regions", refresh_atlas)]
+        jobs += [("headlines", refresh_atlas), ("observed", refresh_atlas), ("regions", refresh_atlas), ("global", refresh_atlas)]
+        jobs += [(view, refresh_atlas) for view in NATIONAL_VIEWS]
     for name, callback in jobs:
         if progress:
             progress(name, dict(result))
