@@ -39,26 +39,48 @@ function CoverageMarkers({ sources }: { sources: ObservationSource[] }) {
     return <CircleMarker key={s.source} center={bounds.getCenter()} radius={7}
       pathOptions={{ color: "#fff", fillColor: "#38bdf8", fillOpacity: 0.8 }}
       eventHandlers={{ click: () => map.fitBounds(bounds, { padding: [25, 25], maxZoom: 12 }) }}>
-      <Popup>{s.city}: official sample coverage (not an incident location). Zoom in for aggregate cells.</Popup>
     </CircleMarker>;
   })}</>;
 }
 
-export default function ObservedMap({ data, selected }: { data: ObservationSnapshot; selected: string }) {
-  const source = data.sources[selected];
-  const visible = source ? [source] : Object.values(data.sources);
-  return <MapContainer center={[20, 0]} zoom={2} minZoom={2} style={{ height: "100%", width: "100%" }} className="rounded-xl" worldCopyJump>
-    <TileLayer url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
-      attribution="Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ" maxZoom={16} />
-    <TileLayer url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}" maxZoom={16} />
-    <ZoomToSource source={source} />
-    <CoverageMarkers sources={visible} />
-    {visible.flatMap(s => s.cells.map(cell => <Polygon key={`${s.source}-${cell.h3}`} positions={cell.boundary}
+function MapControls({ source }: { source?: ObservationSource }) {
+  const map = useMap();
+  useEffect(() => {
+    const observer = new ResizeObserver(() => map.invalidateSize({ pan: false }));
+    observer.observe(map.getContainer());
+    return () => observer.disconnect();
+  }, [map]);
+  return <button type="button" className="map-reset" onClick={() => {
+    const points = source?.cells.map(c => [c.lat, c.lon] as [number, number]) || [];
+    if (points.length) map.fitBounds(latLngBounds(points), { padding: [25, 25], maxZoom: 12 });
+    else map.setView([20, 0], 2);
+  }}>Reset view</button>;
+}
+
+function AggregateCells({ sources }: { sources: ObservationSource[] }) {
+  const map = useMap();
+  const [zoom, setZoom] = useState(map.getZoom());
+  useMapEvents({ zoomend: () => setZoom(map.getZoom()) });
+  if (zoom <= 7) return null;
+  return <>{sources.flatMap(s => s.cells.map(cell => <Polygon key={`${s.source}-${cell.h3}`} positions={cell.boundary}
       pathOptions={{ color: s.state === "retained_after_error" ? "#94a3b8" : "#38bdf8", fillOpacity: Math.min(0.82, 0.21 + cell.count / 24), weight: 1 }}>
       <Popup><strong>{s.city} · reported crime sample</strong><br />
         {cell.count} reports in this aggregate H3 cell<br />
         {s.since || "—"} to {s.latest_report_date || "—"}<br />
         <small>Not an exact crime location or a forecast.</small></Popup>
-    </Polygon>))}
+    </Polygon>))}</>;
+}
+
+export default function ObservedMap({ data, selected }: { data?: ObservationSnapshot; selected: string }) {
+  const source = data?.sources[selected];
+  const visible = source ? [source] : Object.values(data?.sources || {});
+  return <MapContainer center={[20, 0]} zoom={2} minZoom={2} maxZoom={16} scrollWheelZoom={false} style={{ height: "100%", width: "100%" }} className="rounded-xl" worldCopyJump>
+    <TileLayer url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
+      attribution="Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ" maxZoom={16} />
+    <TileLayer url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}" maxZoom={16} />
+    <ZoomToSource source={source} />
+    <CoverageMarkers sources={visible} />
+    <AggregateCells sources={visible} />
+    <MapControls source={source} />
   </MapContainer>;
 }
