@@ -4,7 +4,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from fastapi import FastAPI, UploadFile, File, Form, Query, Body, Request, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from typing import Literal
 import pandas as pd
@@ -35,6 +35,8 @@ async def protect_workspace(request: Request, call_next):
     # New API reads default to private. Only the reviewed public aggregate
     # endpoints are anonymous; uploaded records and derived analytics never are.
     path = request.url.path.rstrip("/")
+    if path in {"/api/incidents/upload", "/api/incidents/add", "/api/incidents/clear"} and request.method not in {"GET", "HEAD", "OPTIONS"}:
+        return JSONResponse({"detail": "Manual incident input and deletion are disabled"}, status_code=405, headers={"Cache-Control":"no-store"})
     private = path.startswith("/api/") and path not in PUBLIC_API_READS
     protected = request.method not in {"GET", "HEAD", "OPTIONS"} or (private and request.method != "OPTIONS")
     if protected:
@@ -530,7 +532,7 @@ def world_map():
 
 @app.get("/hourly")
 def hourly_dashboard():
-    return FileResponse(os.path.join(os.path.dirname(__file__), "hourly.html"))
+    return RedirectResponse("https://forecast-crime.mr-v2k.workers.dev/#live-map", status_code=307)
 
 
 @app.post("/api/hourly/refresh", status_code=202)

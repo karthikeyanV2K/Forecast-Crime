@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import CellVerification from "./CellVerification";
 import { forecastAtlas } from "./forecastTimeline";
 import { fmtNum, shortDate } from "./AppParts";
 import type { CountryStatus, PlaceReference, ObservationSnapshot } from "./ObservedMap";
@@ -21,10 +22,9 @@ type Key = keyof Views;
 type Read = { [K in Key]?: { value?: Views[K]; error?: string } };
 type Job = { state: string; trigger?: "scheduled" | "manual"; current?: string; sources?: Record<string, string>; cities?: Record<string, string>; error?: string; finished_at?: string };
 const keys: Key[] = ["latest", "sf", "verified", "headlines", "regions", "observed", "global", "global-hourly"];
-const names: Record<string, string> = { latest: "Chicago", sf: "San Francisco", chicago: "Chicago", verified: "Scoring", headlines: "Crime-related headlines", regions: "UK monthly areas", observed: "Official H3 map", global: "Global daily models" };
 
-async function request(path: string, init: RequestInit = {}) {
-  const response = await fetch(path, { ...init, cache: "no-store", signal: AbortSignal.timeout(25_000) });
+async function request(path: string) {
+  const response = await fetch(path, { method: "GET", cache: "no-store", signal: AbortSignal.timeout(25_000) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const json = await response.json();
   if (json?.error || json?.detail) throw new Error(String(json.error || json.detail));
@@ -43,12 +43,9 @@ function LiveClock({zone}: {zone?:string}) {
 }
 function stateName(state: string) { return state.replaceAll("_", " "); }
 
-export default function ForecastMonitor({ adminToken }: { adminToken: string }) {
+export default function ForecastMonitor() {
   const [reads, setReads] = useState<Read>({});
   const [job, setJob] = useState<Job | null>(null);
-  const [jobError, setJobError] = useState("");
-  const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState("all");
   const [mapHour,setMapHour]=useState<number|null>(null);
   const [followClock,setFollowClock]=useState(false);
@@ -68,8 +65,6 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
   const previous = useRef<Record<string, string>>({});
   const fetching = useRef(false);
   const registration = useRef<ServiceWorkerRegistration | null>(null);
-  const activeAdmin = useRef(adminToken);
-  activeAdmin.current = adminToken;
 
   const loadD1=useCallback(async()=>{try{const v=await request("/api/hourly/d1-status");if(v.storage!=="D1"||!v.cities)throw Error("No D1 receipt");setD1Status(v);setD1Error("")}catch(e){setD1Status(null);setD1Error(e instanceof Error?e.message:"Unavailable")}},[]);
   useEffect(()=>{void loadD1();const timer=window.setInterval(()=>void loadD1(),60000);return()=>window.clearInterval(timer)},[loadD1]);
@@ -100,8 +95,7 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
   const loadStatus = useCallback(async () => {
     try {
       setJob(await request("/api/hourly/refresh-status"));
-      setJobError("");
-    } catch { setJobError("Refresh status unavailable; reconnect and check saved data."); }
+    } catch { setJob(null); }
   }, []);
 
   useEffect(() => {
@@ -111,37 +105,6 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
     return () => { window.clearInterval(dataTimer); window.clearInterval(statusTimer); };
   }, [load, loadStatus, loadAnnual]);
   useEffect(() => { if (job?.finished_at) {void load();void loadAnnual();if(regional)void loadRegional(regional)} }, [job?.finished_at, load, loadAnnual]);
-
-  const run = async (mode: "check" | "all" | "cities" | "maintenance") => {
-    if (adminToken.length < 32) { setMessage("Unlock with your existing Render admin token at the top of the page. It stays in page memory."); return; }
-    setBusy(true); setMessage("");
-    try {
-      const headers = { Authorization: `Bearer ${adminToken}` };
-      if (mode === "check") {
-        const result = await request("/api/hourly/storage-check", { method: "POST", headers });
-        const usage = typeof result.database_bytes === "number"
-          ? ` D1 size: ${(result.database_bytes / 1_000_000).toFixed(2)} MB of 500 MB free database capacity.${result.database_bytes >= 400_000_000 ? " Storage approaching capacity." : ""}` : "";
-        setMessage(`D1 initialized and connected. ${result.archives} earlier forecast issuances retained. ${result.score_revisions ?? 0} archived comparison revisions.${usage}`);
-      } else if (mode === "maintenance") {
-        let pruned = 0;
-        for (let i = 0; i < 10; i++) {
-          if (activeAdmin.current !== adminToken) break;
-          const result = await request("/api/hourly/maintenance", { method: "POST", headers });
-          pruned += result.pruned;
-          setMessage(`Pruned ${pruned} expired cache snapshots; original issuances and comparison records retained.${result.complete ? " Maintenance complete." : " Check again for more expired snapshots."}`);
-          if (result.complete) break;
-        }
-      } else {
-        await request(`/api/hourly/refresh?scope=${mode}`, { method: "POST", headers });
-        setJob({ state: "running" });
-        setMessage("Refresh accepted. Sources are queried independently; saved data stays visible if a source fails.");
-      }
-      await loadStatus(); void load();
-    } catch (error) {
-      setMessage(`Request failed: ${error instanceof Error ? error.message : "Network error"}. Check your admin token and storage settings.`);
-      void loadStatus();
-    } finally { setBusy(false); }
-  };
 
   const c = reads.latest?.value, s = reads.sf?.value, regions = reads.regions?.value, feed = reads.headlines?.value, atlas = reads.observed?.value;
   const global = reads.global?.value;
@@ -165,7 +128,7 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
   ];
   const matchesCountry=(l:Series,code:string)=>!code||l.countryCode===code||l.territoryCode===code||(!l.countryCode&&((code==="US"&&l.country==="United States")||(code==="GB"&&l.country==="United Kingdom")));
   const selectedSeries=series.find(l=>l.key===analysisKey&&matchesCountry(l,country));
-  const active=selectedSeries||series.find(l=>matchesCountry(l,country)&&l.forecast)||series.find(l=>matchesCountry(l,country));
+  const active=selectedSeries||series.find(l=>matchesCountry(l,country)&&l.frequency==="hourly"&&l.forecast)||series.find(l=>matchesCountry(l,country)&&l.forecast)||series.find(l=>matchesCountry(l,country));
   const changeCountry=(code:string)=>{setCountry(code);setSelected("all");setAnalysisKey("");setPoint(undefined)};
   const countryStatus:CountryStatus={};
   for(const l of series)if(l.frequency==="annual"&&l.countryCode){
@@ -175,7 +138,7 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
       if(order.indexOf(state)>order.indexOf(countryStatus[code]||"unverified"))countryStatus[code]=state;
     }
   }
-  const selectSeries = (key:string) => { setAnalysisKey(key); const mapKey=key.split(":")[1]; if (atlas?.sources[mapKey]) setSelected(mapKey); else if (key.startsWith("unsupported:")) setSelected("all"); };
+  const selectSeries = (key:string) => { setAnalysisKey(key); const mapKey=key.split(":")[1]; if (key.startsWith("schedule:")&&hourly?.locations[mapKey]) {setMapMode("forecast");setSelected(mapKey)} else if (atlas?.sources[mapKey]) {setMapMode("observed");setSelected(mapKey)} else if (key.startsWith("unsupported:")) setSelected("all"); };
   const upcoming = [
     c && { name: "Chicago", key: c.target_hour, target: `${shortDate(c.target_hour)} CT`, count: c.expected_incidents, expired: c.expired },
     s && { name: "San Francisco", key: s.forecast.target, target: `${shortDate(s.forecast.target)} PT`, count: s.forecast.estimates.with_dispatch, expired: s.expired },
@@ -208,7 +171,6 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
     } catch (e) { setNotificationText(e instanceof Error ? e.message : "Notifications unavailable"); }
   };
 
-  const running = job?.state === "running";
   return <section className={panel} aria-label="Public forecast engine">
     <div className="monitor-intro" id="public-overview">
       <div><h2>Global forecast operations</h2><p>Official reports, forecast errors and model retraining by location.</p></div>
@@ -239,16 +201,18 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
           {source.state === "sampled" || source.state === "retained_after_error" ? <p>{fmtNum(source.crime_reports)} qualifying sampled reports · {fmtNum(source.displayed_cells)} displayed cells · latest report date {source.latest_report_date || "Unknown"}{source.capped ? " · sample limit reached" : ""}</p> : <p>Count unknown; no usable current sample.</p>}
           <a className="text-sky-300" href={source.source_url} target="_blank" rel="noreferrer">Official source</a>
         </div>)}</div></details>
-      </> : <p className="text-sm text-amber-200 mt-3">{readError(reads.observed)}. Run the public data refresh to collect official samples.</p>)}
+      </> : <p className="text-sm text-amber-200 mt-3">{readError(reads.observed)}. Waiting for the next successful server refresh.</p>)}
     </section>
+      <ForecastList series={series} selected={active?.key || ""} onSelect={selectSeries} country={country} onCountry={changeCountry} />
       <NewsFeed feed={feed} status={readError(reads.headlines)} />
       <CalculationChart series={active} />
     </div>
     <aside className="command-right">
       <section className={card}><h2>Durable D1 synchronization</h2><p className="monitor-meta">{d1Status?"D1 receipt: "+stateName(d1Status.state):"Not verified"+(d1Error?" ("+d1Error+")":"")}</p>{Object.entries(d1Status?.cities||{}).map(([city,v])=><p key={city} className="monitor-meta">{city} · {stateName(v.state)} · {v.target||"No target"}</p>)}<button className={btn} onClick={()=>void loadD1()}>Verify saved receipts</button></section>
       <section className={card}><h2>Regional official reports</h2><label className="map-filter">Regional dataset<select value={regional} onChange={e=>{setRegional(e.target.value as RegionalKey|"");setAnalysisKey("")}}><option value="">Choose a report</option>{REGIONAL_VIEWS.map(v=><option value={v} key={v}>{v.replace("regional-","").replaceAll("-"," ")}</option>)}</select></label>{regional&&<><p className="monitor-meta">{regionalLoading?"Loading regional report…":readError(reads[regional])} · only selected report is loaded; annual geographic levels overlap.</p><button className={btn} onClick={()=>void loadRegional(regional)} disabled={regionalLoading}>Read regional report</button></>}</section>
-      <ForecastList series={series} selected={active?.key || ""} onSelect={selectSeries} country={country} onCountry={changeCountry} />
+
       <ComparisonPanel series={active} />
+      <CellVerification location={active?.key.startsWith("schedule:")?hourly?.locations[active.key.slice(9)]:undefined} />
       <RetrainPanel series={active} jobState={job ? stateName(job.state) : "Unknown"} />
       <details className={card}><summary className="monitor-summary">Hourly and H3 source coverage</summary><p className="monitor-meta">{readError(reads["global-hourly"])}. All other locations require verified timestamped records.</p>{Object.entries(hourly?.locations||{}).map(([key,l])=><p key={key} className="monitor-meta">{l.name} · {l.state.replaceAll("_"," ")} · {fmtNum(l.source_rows)} source rows · {l.h3?Object.keys(l.h3.cells).length:"—"} eligible H3 cells</p>)}{Object.entries(hourly?.unsupported||{}).map(([key,reason])=><p className="monitor-meta" key={key}>{key} · {reason}</p>)}</details>
       <details className={card}><summary className="monitor-summary">International source coverage</summary>{NATIONAL_VIEWS.map(view=>{const report=reads[view]?.value;return <p key={view} className="monitor-meta">{view.replace("national-","")} · {readError(reads[view])}{report ? ` · ${fmtNum(report.source_rows)} provider rows · ${fmtNum(Object.keys(report.locations).length)} series`:""}</p>})}</details>
@@ -263,24 +227,5 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
     </aside>
     </div>
     <p className="monitor-meta" role="status">Refresh: {job ? stateName(job.state) : "Status unavailable"}{job?.finished_at ? ` · ${shortDate(job.finished_at)} UTC` : ""}</p>
-    {adminToken && <details className={card}>
-      <summary className="monitor-summary">Data management and refresh</summary>
-      <p className="text-sm text-slate-300 my-2">Manual maintenance and refresh use the existing server storage credential.</p>
-      <p className="text-xs text-slate-400">Manual retention keeps the latest view, preserves official comparison revisions, and prunes eligible caches older than 7 days (news: 3 days).</p>
-      <div className="flex flex-wrap gap-2">
-        
-        <button className={btn} disabled={busy || running} onClick={() => run("all")}>Refresh all public data</button>
-        <button className={btn} disabled={busy || running} onClick={() => run("cities")}>Refresh cities only</button>
-        <button className={btn} disabled={busy || running} onClick={() => run("check")}>Initialize / check D1</button>
-        <button className={btn} disabled={busy || running || !adminToken} onClick={() => run("maintenance")}>Prune expired cache (up to 10)</button>
-        <button className={btn} onClick={() => { void load(); void loadStatus();void loadAnnual();if(regional)void loadRegional(regional); }}>Read saved data</button>
-      </div>
-      <div className="mt-3 text-sm space-y-1" role="status">
-        <p className="font-medium">Refresh: {job ? stateName(job.state) : "Unknown"}{job?.trigger ? ` · ${job.trigger}` : ""}{job?.current ? ` · ${names[job.current] || job.current}` : ""}</p>
-        {Object.entries(job?.sources || job?.cities || {}).map(([key, value]) => <p key={key} className={value === "saved_and_verified" ? "text-emerald-300" : "text-amber-300"}>{names[key] || key}: {stateName(value)}</p>)}
-        {(jobError || job?.error) && <p className="text-amber-300">{jobError || job?.error}</p>}
-        {message && <p className="text-sky-200">{message}</p>}
-      </div>
-    </details>}
   </section>;
 }
