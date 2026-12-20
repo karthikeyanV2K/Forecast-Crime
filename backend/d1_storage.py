@@ -318,15 +318,29 @@ def refresh_atlas(client, view, root=ROOT):
     client.publish([], {view: value})
 
 
-def refresh(include_atlas=False, progress=None):
+ATLAS_VIEWS = ("headlines", "observed", "regions", "global", "global-hourly", *NATIONAL_VIEWS, *REGIONAL_VIEWS)
+
+
+def scheduled_atlas_view(slot):
+    """Round-robin one independent source per existing hourly trigger.
+    UTC days cover all configured views. No new cron or unauthenticated route.
+    """
+    return ATLAS_VIEWS[slot % 24 % len(ATLAS_VIEWS)]
+
+
+def refresh(include_atlas=False, progress=None, scheduled_slot=None):
     client = Storage()
     client.init()
     result = {}
     # Independent feed failures must not erase other saved results.
     jobs = [("sf", refresh_city), ("chicago", refresh_city)]
-    if include_atlas:
-        jobs += [("headlines", refresh_atlas), ("observed", refresh_atlas), ("regions", refresh_atlas), ("global", refresh_atlas), ("global-hourly", refresh_atlas)]
-        jobs += [(view, refresh_atlas) for view in (*NATIONAL_VIEWS, *REGIONAL_VIEWS)]
+    if scheduled_slot is not None:
+        # Avoid a single long daily job on a sleep-prone free instance.
+        # The UTC 01:00 request still performs its normal bounded slot, not
+        # an expensive sequential sweep. Every source has a daily slot.
+        jobs.append((scheduled_atlas_view(scheduled_slot), refresh_atlas))
+    elif include_atlas:
+        jobs += [(view, refresh_atlas) for view in ATLAS_VIEWS]
     for name, callback in jobs:
         if progress:
             progress(name, dict(result))
@@ -416,7 +430,7 @@ def start_job(include_atlas=False, scheduled_slot=None):
                 _status = {"state": "running", "started_at": started, "current": name, "sources": result, **trigger}
                 persist()
 
-            result = refresh(include_atlas=include_atlas, progress=progress)
+            result = refresh(include_atlas=include_atlas, progress=progress, scheduled_slot=scheduled_slot)
             success = all(value == "saved_and_verified" for value in result.values())
             _status = {"state": "complete" if success else "partial" if any(v == "saved_and_verified" for v in result.values()) else "failed",
                        "cities": {k: v for k, v in result.items() if k in FOLDERS}, "sources": result,
