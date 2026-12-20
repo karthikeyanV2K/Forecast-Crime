@@ -352,34 +352,38 @@ export default function App() {
   );
   return (
     <div className="app-bg min-h-screen">
-      <header className="border-b border-slate-800 px-4 py-4 md:px-8">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4">
-          <div><h1 className="text-2xl font-semibold text-white">Forecast-Crime</h1>
-            <p className="text-sm text-slate-400">Incident analytics and forecast evaluation</p></div>
-          <div className="flex flex-wrap items-center gap-3 text-sm">
-            {adminToken ? <button className={action} onClick={lockWorkspace} disabled={!!busy}>Lock admin workspace</button> :
-              <form className="flex flex-wrap items-center gap-2" onSubmit={e => { e.preventDefault(); void unlockWorkspace(); }}>
-                <label className="text-slate-400">Admin token <input className={field} type="password" autoComplete="off" value={tokenInput} onChange={e => setTokenInput(e.target.value)} placeholder="Optional for public forecasts" /></label>
-                <button className={action} type="submit" disabled={!!busy}>Unlock</button>
-              </form>}
-            {adminToken && <span className="text-slate-400">{lastUpdated ? "Updated " + lastUpdated.toLocaleTimeString() : "Loading private data"}</span>}
-            <a className={action} href="/hourly">Hourly dashboard</a>
-            <a className={action} href="/hourly#world">World atlas</a>
+      <header className="dashboard-header">
+        <div className="dashboard-shell dashboard-header-inner">
+          <a className="dashboard-brand" href="/" aria-label="Forecast-Crime home"><span className="dashboard-brand-mark" aria-hidden="true"><Icon name="forecast" className="h-6 w-6" /></span><span><strong>Forecast-Crime</strong><small>Global incident intelligence</small></span></a>
+          <div className="dashboard-account">
+            {adminToken ? <><span className="monitor-meta">{lastUpdated ? "Updated " + lastUpdated.toLocaleTimeString() : "Admin workspace"}</span><button className={action} onClick={lockWorkspace} disabled={!!busy}>Lock admin</button></> :
+              <details className="admin-unlock">
+                <summary>Admin access</summary>
+                <form onSubmit={e => { e.preventDefault(); void unlockWorkspace(); }}>
+                  <label>Render admin token<input className={field} type="password" autoComplete="off" value={tokenInput} onChange={e => setTokenInput(e.target.value)} placeholder="Enter private token" /></label>
+                  <button className={action} type="submit" disabled={!!busy}>Unlock</button>
+                </form>
+              </details>}
           </div>
         </div>
       </header>
-      <main className="max-w-7xl mx-auto px-4 py-5 md:px-8 space-y-5">
-        <nav aria-label="Dashboard views" className="flex gap-2 overflow-auto">
-          {(adminToken ? TABS : (["overview"] as const)).map((t) => <button key={t} onClick={() => setTab(t)} aria-current={tab === t ? "page" : undefined}
+      <main className="dashboard-shell dashboard-main">
+        {tab === "overview" && <nav aria-label="Public dashboard sections" className="public-nav">
+          <a href="#city-forecasts"><Icon name="forecast" />Forecasts</a>
+          <a href="#live-map"><Icon name="map" />Live map</a>
+          <a href="#news-feed"><Icon name="news" />News</a>
+          <a href="#verification"><Icon name="engine" />Verification</a>
+        </nav>}
+        {adminToken && <nav aria-label="Private workspace views" className="private-nav">
+          {TABS.map((t) => <button key={t} onClick={() => setTab(t)} aria-current={tab === t ? "page" : undefined}
             className={`flex items-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-sm ${tab === t ? "bg-sky-500/20 text-sky-200" : "text-slate-400 hover:bg-slate-800"}`}>
             <Icon name={t} />{TAB_LABEL[t]}
           </button>)}
-        </nav>
+        </nav>}
         {(msg || busy) && <div role="status" className={panel}>{busy ? `Working: ${busy}… ` : ""}{msg}</div>}
 
         {tab === "overview" && <>
           <ForecastMonitor adminToken={adminToken} />
-          {!adminToken && <section className={panel}><h2 className="text-lg">Private incident workspace</h2><p className="text-sm text-slate-400">Public forecasts and official aggregated reports are above. Unlock with your Render admin token to view uploaded records, private analytics and exports.</p></section>}
           {adminToken && <>
           <section className={panel}><h2 className="text-lg">Uploaded incident analytics</h2><p className="text-sm text-slate-400">Separate from the public feed and D1 forecast engine. {summary?.total ? "Counts below describe this uploaded dataset." : "No incident records loaded here; the values do not represent zero crimes in the world."}</p></section>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
