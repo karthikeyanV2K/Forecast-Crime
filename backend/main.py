@@ -24,7 +24,10 @@ from ingest import registry
 
 app = FastAPI(title="Crime Incident Forecast & Verification Engine")
 
-PUBLIC_API_READS = {"/api/health", "/api/hourly/refresh-status",
+from d1_storage import REGIONAL_VIEWS
+
+PUBLIC_API_READS = {"/api/health", "/api/world-coverage", "/api/hourly/refresh-status",
+    *("/api/hourly/" + view for view in REGIONAL_VIEWS),
     *("/api/hourly/" + name for name in ("latest", "sf", "verified", "backtest", "issued", "headlines", "regions", "observed", "global", "national-homicide", "national-violent", "national-property", "national-corruption", "national-trafficking", "national-environment", "national-rate", "national-index", "global-hourly"))}
 
 @app.middleware("http")
@@ -567,6 +570,22 @@ def storage_check():
         return JSONResponse({"error": str(exc)}, status_code=503)
 
 
+@app.post("/api/hourly/coverage-backfill")
+def coverage_backfill(view: str = Query(..., max_length=64)):
+    """Admin-only update of the derived coverage index, never a forecast mutation."""
+    import d1_storage
+    if view not in ("regions", "observed", "global", "global-hourly", *d1_storage.NATIONAL_VIEWS, *REGIONAL_VIEWS):
+        raise HTTPException(status_code=400, detail="Unknown coverage view")
+    if d1_storage.job_status().get("state") == "running":
+        return JSONResponse({"error":"Wait for the refresh to finish"},status_code=409)
+    try:
+        client=d1_storage.Storage()
+        client.init()
+        return client.request("POST","/api/storage/coverage-backfill",{"view":view})
+    except d1_storage.StorageError as exc:
+        return JSONResponse({"error":str(exc)},status_code=503)
+
+
 @app.post("/api/hourly/maintenance")
 def storage_maintenance():
     """Explicit admin maintenance, one expired derived snapshot per call."""
@@ -586,6 +605,19 @@ def manual_hourly_status():
     return d1_storage.job_status()
 
 
+@app.get("/api/world-coverage")
+def world_coverage_catalog(country: str | None = Query(None, min_length=2, max_length=2),
+                           q: str = Query("", max_length=100),
+                           offset: int = Query(0, ge=0, le=100000),
+                           limit: int = Query(100, ge=1, le=200)):
+    """Read-only geographic inventory; coordinates are places, not incident points."""
+    from world_coverage import catalog
+    try:
+        return catalog(country=country,q=q,offset=offset,limit=limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
 @app.get("/api/hourly/{view}")
 def hourly_results(view: str):
     from hourly import ROOT
@@ -598,7 +630,7 @@ def hourly_results(view: str):
         data["stale"] = now - pd.Timestamp(data["latest_dispatch"]) > pd.Timedelta(minutes=45)
         data["expired"] = now >= pd.Timestamp(data["forecast"]["target"])
         return data
-    if view not in ("latest", "verified", "backtest", "issued", "headlines", "regions", "observed", "global", "national-homicide", "national-violent", "national-property", "national-corruption", "national-trafficking", "national-environment", "national-rate", "national-index", "global-hourly"):
+    if view not in ("latest", "verified", "backtest", "issued", "headlines", "regions", "observed", "global", "national-homicide", "national-violent", "national-property", "national-corruption", "national-trafficking", "national-environment", "national-rate", "national-index", "global-hourly", *REGIONAL_VIEWS):
         return JSONResponse({"error": "Unknown hourly view"}, status_code=404)
     path = ROOT / (view + ".json")
     if not path.exists():

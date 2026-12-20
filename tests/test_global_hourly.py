@@ -18,6 +18,7 @@ class HourlyTests(unittest.TestCase):
         cell=next(iter(s["h3"]["cells"]))
         self.assertEqual(g.h3.get_resolution(cell),8)
         self.assertEqual(s["h3"]["cells"][cell]["expected"],24)
+        self.assertEqual(s["h3"]["cells"][cell]["hourly_expected"],[1]*24)
         self.assertNotIn("latitude",str(s))
     def test_missing_day(self):
         def missing(key,start,end):return records(key,start+timedelta(days=1),end)
@@ -30,6 +31,8 @@ class HourlyTests(unittest.TestCase):
         self.assertEqual(later["issued_days"][0]["expected"],first["forecast_day"]["expected"])
         self.assertEqual(later["issued_days"][0]["observed"],[1]*24)
         self.assertEqual(later["h3_issued"][0]["observed"],later["h3_issued"][0]["expected"])
+        self.assertEqual(later["h3_hourly_issued"][0]["observed"],first["h3_hourly_issued"][0]["expected"])
+        self.assertEqual(first["h3_hourly_issued"][0],same["h3_hourly_issued"][0])
     def test_geocode_missing_not_zero(self):
         def missing(key,start,end):return [{**r,"latitude":None} for r in records(key,start,end)]
         s=g.source("chicago",{},NOW,missing)

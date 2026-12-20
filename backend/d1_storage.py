@@ -28,7 +28,11 @@ PATHS = {
 }
 MAX_BODY = 1_800_000
 NATIONAL_VIEWS = ('national-homicide', 'national-violent', 'national-property', 'national-corruption', 'national-trafficking', 'national-environment', 'national-rate')
-PATHS.update({view: view + ".json" for view in (*NATIONAL_VIEWS, "national-index", "global-hourly")})
+REGIONAL_VIEWS = ("regional-europe", "regional-europe-assault", "regional-europe-robbery",
+                  "regional-europe-burglary", "regional-europe-residential-burglary",
+                  "regional-europe-theft", "regional-europe-motor-theft",
+                  "regional-colombia-homicide", "regional-colombia-injury")
+PATHS.update({view: view + ".json" for view in (*NATIONAL_VIEWS, *REGIONAL_VIEWS, "national-index", "global-hourly")})
 
 
 class StorageError(RuntimeError):
@@ -43,7 +47,7 @@ def same(a, b):
     # Preserve district ordering (a ranking used in scoring).
     if isinstance(a, dict) and isinstance(b, dict):
         return list(a) == list(b) and all(same(a[k], b[k]) for k in a)
-    if isinstance(a, list) and isinstance(b, list):
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
         return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
     return a == b and isinstance(a, bool) == isinstance(b, bool)
 
@@ -111,7 +115,7 @@ class Storage:
         return result
 
     def snapshot(self, view):
-        if view not in {"headlines", "regions", "observed", "backtest", "global", "national-index", "global-hourly", *NATIONAL_VIEWS}:
+        if view not in {"headlines", "regions", "observed", "backtest", "global", "national-index", "global-hourly", *NATIONAL_VIEWS, *REGIONAL_VIEWS}:
             raise StorageError("Unsupported atlas view")
         response = self.request("GET", "/api/storage/view?" + urlencode({"view": view}))
         if "snapshot" not in response:
@@ -259,8 +263,13 @@ def refresh_atlas(client, view, root=ROOT):
             hourly.save(path, prior)
         regions.refresh()
         value = json.loads(path.read_text())
-    elif view in NATIONAL_VIEWS:
-        import national_forecasts
+    elif view in (*NATIONAL_VIEWS, *REGIONAL_VIEWS):
+        if view.startswith("regional-europe"):
+            import international_sources as official_report
+        elif view.startswith("regional-colombia"):
+            import colombia_regions as official_report
+        else:
+            import national_forecasts as official_report
         index = client.snapshot("national-index") or {}
         checks = dict(index.get("checks", {}))
         now = datetime.now(timezone.utc)
@@ -269,7 +278,7 @@ def refresh_atlas(client, view, root=ROOT):
         if (prior and check and prior.get("target_year") == now.year + 1
                 and datetime.fromisoformat(check) > now - timedelta(days=7)):
             return
-        value = national_forecasts.refresh(view, prior, now)
+        value = official_report.refresh(view, prior, now)
         if value is not prior:
             hourly.save(path, value)
             client.publish([], {view: value})
@@ -317,7 +326,7 @@ def refresh(include_atlas=False, progress=None):
     jobs = [("sf", refresh_city), ("chicago", refresh_city)]
     if include_atlas:
         jobs += [("headlines", refresh_atlas), ("observed", refresh_atlas), ("regions", refresh_atlas), ("global", refresh_atlas), ("global-hourly", refresh_atlas)]
-        jobs += [(view, refresh_atlas) for view in NATIONAL_VIEWS]
+        jobs += [(view, refresh_atlas) for view in (*NATIONAL_VIEWS, *REGIONAL_VIEWS)]
     for name, callback in jobs:
         if progress:
             progress(name, dict(result))

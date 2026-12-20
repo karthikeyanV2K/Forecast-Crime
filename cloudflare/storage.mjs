@@ -1,7 +1,9 @@
+import { REGIONAL_VIEWS, AUDIT_VIEWS, COVERAGE_SCHEMA, getCoverage, summarizeCoverage, writeCoverage } from "./coverage.mjs";
+
 // The only D1 writer is this authenticated gateway. Never expose raw SQL,
 // account credentials, or archive mutation operations to HTTP clients.
-const VIEWS = new Set(["latest", "sf", "verified", "backtest", "issued", "headlines", "regions", "observed", "global", "national-homicide", "national-violent", "national-property", "national-corruption", "national-trafficking", "national-environment", "national-rate", "national-index", "global-hourly"]);
-const ATLAS_VIEWS = new Set(["headlines", "regions", "observed", "global", "national-homicide", "national-violent", "national-property", "national-corruption", "national-trafficking", "national-environment", "national-rate", "national-index", "global-hourly"]);
+const VIEWS = new Set(["latest", "sf", "verified", "backtest", "issued", "headlines", "regions", "observed", "global", "national-homicide", "national-violent", "national-property", "national-corruption", "national-trafficking", "national-environment", "national-rate", "national-index", "global-hourly", ...REGIONAL_VIEWS]);
+const ATLAS_VIEWS = new Set(["headlines", "regions", "observed", "global", "national-homicide", "national-violent", "national-property", "national-corruption", "national-trafficking", "national-environment", "national-rate", "national-index", "global-hourly", ...REGIONAL_VIEWS]);
 const CITIES = new Set(["chicago", "sf"]);
 const KEY = /^\d{8}-\d{2}\.json$/;
 const MAX_BODY = 1_800_000;
@@ -16,6 +18,7 @@ const NEWER = (alias) => `EXISTS (SELECT 1 FROM forecast_snapshot n WHERE n.view
   (n.rank_key>${alias}.rank_key OR (n.rank_key=${alias}.rank_key AND n.id>${alias}.id)))`;
 
 export const SCHEMA = [
+  COVERAGE_SCHEMA,
   `CREATE TABLE IF NOT EXISTS forecast_issuance (
     city TEXT NOT NULL, archive_key TEXT NOT NULL, payload TEXT NOT NULL,
     sha256 TEXT NOT NULL, PRIMARY KEY (city, archive_key))`,
@@ -86,6 +89,8 @@ async function digest(text) {
 // New large immutable snapshots use lossless gzip; hashes remain over original
 // UTF-8 JSON. The old plain-text format remains readable without migration.
 const ATLAS_BUDGET = 400_000_000;
+const COMPRESSED_VIEWS = new Set(["global-hourly", ...REGIONAL_VIEWS]);
+const compactView = view => COMPRESSED_VIEWS.has(view) || view.startsWith("national-");
 async function pack(payload) {
   if (encoder.encode(payload).length < 4096) return payload;
   const stream = new Blob([payload]).stream().pipeThrough(new CompressionStream("gzip"));
@@ -187,6 +192,8 @@ async function publish(request, db) {
     if (view === "latest" && !validArchive({ city: "chicago", key: archiveKey(value?.target_hour), value })) return json({ error: "Invalid Chicago snapshot" }, 400);
     if (view === "sf" && !validArchive({ city: "sf", key: archiveKey(value?.forecast?.target), value: value?.forecast })) return json({ error: "Invalid San Francisco snapshot" }, 400);
     if (!object(value) && !Array.isArray(value)) return json({ error: "Invalid snapshot" }, 400);
+    if (REGIONAL_VIEWS.includes(view) && (!object(value.locations) || typeof value.fetched_at !== "string"
+        || !Number.isFinite(Date.parse(value.fetched_at)))) return json({error:"Invalid regional snapshot"},400);
     if (view === "latest" || view === "sf") {
       const city = view === "latest" ? "chicago" : "sf";
       const forecast = city === "chicago" ? value : value.forecast;
@@ -194,7 +201,7 @@ async function publish(request, db) {
     }
   }
   // Reserve free-plan headroom using D1-reported database size, when present.
-  if (Object.keys(body.views).some(v=>v==="global-hourly"||v.startsWith("national-"))) {
+  if (Object.keys(body.views).some(compactView)) {
     const meta=await db.prepare("SELECT 1 AS ready").all();
     if(Number.isFinite(meta.meta?.size_after)&&meta.meta.size_after+MAX_BODY>ATLAS_BUDGET)
       return json({error:"Atlas storage capacity guard; earlier snapshots retained"},507);
@@ -220,9 +227,11 @@ async function publish(request, db) {
         ? new Date(value.fetched_at).toISOString() : "";
     if (encoder.encode(payload).length > MAX_ENTRY) return json({ error: "Oversized snapshot" }, 413);
     const sha = await digest(payload);
-    const stored = view==="global-hourly" || view.startsWith("national-") ? await pack(payload) : payload;
+    const stored = compactView(view) ? await pack(payload) : payload;
     statements.push(db.prepare("INSERT INTO forecast_payload(sha256,payload) VALUES(?,?) ON CONFLICT(sha256) DO NOTHING").bind(sha, stored));
     statements.push(db.prepare("INSERT INTO forecast_snapshot(view,rank_key,sha256) VALUES(?,?,?) ON CONFLICT(view,rank_key,sha256) DO NOTHING").bind(view, rank, sha));
+    const summary = summarizeCoverage(view,value);
+    if (summary) statements.push(writeCoverage(db,view,sha,summary));
   }
   if (statements.length) await db.batch(statements);
   return json({ accepted: body.archive.length, snapshots: Object.keys(body.views).length });
@@ -307,7 +316,7 @@ async function maintain(db) {
 // Return null for paths outside the storage API or a dashboard view not yet
 // published to D1. The existing Render proxy then remains the fallback.
 const JOB_STATES = new Set(["running","complete","partial","failed"]);
-const JOB_SOURCES = new Set(["sf","chicago","headlines","observed","regions","global", "national-homicide", "national-violent", "national-property", "national-corruption", "national-trafficking", "national-environment", "national-rate", "global-hourly"]);
+const JOB_SOURCES = new Set(["sf","chicago","headlines","observed","regions","global", "national-homicide", "national-violent", "national-property", "national-corruption", "national-trafficking", "national-environment", "national-rate", "global-hourly", ...REGIONAL_VIEWS]);
 function validJob(value) {
   if (!object(value) || !JOB_STATES.has(value.state) || !object(value.sources) ||
       Object.keys(value).some(key => !["state","started_at","finished_at","sources","current","trigger","slot"].includes(key))) return false;
@@ -340,6 +349,27 @@ export async function storageResponse(request, env) {
         const row = check.results[0];
         return json({ initialized: true, archives: row.archives, score_revisions: row.score_revisions,
           database_bytes: Number.isFinite(check.meta?.size_after) ? check.meta.size_after : null });
+      }
+      if (path === "/api/storage/capacity" && request.method === "GET") {
+        const result = await db.prepare("SELECT 1 AS ready").all();
+        const size = Number.isFinite(result.meta?.size_after) && result.meta.size_after >= 0 ? result.meta.size_after : null;
+        return json({database_bytes:size,atlas_budget_bytes:ATLAS_BUDGET,
+          conservative_remaining_bytes:size === null ? null : Math.max(0,ATLAS_BUDGET-size-MAX_BODY),
+          status:size === null ? "unknown" : size+MAX_BODY>ATLAS_BUDGET ? "blocked" : "available",
+          disclaimer:"D1-reported database size only; account-wide quota and plan are not inferred."});
+      }
+      if (path === "/api/storage/coverage-backfill" && request.method === "POST") {
+        let body;
+        try { body=await readBody(request); } catch { return json({error:"Invalid body"},400); }
+        if(!object(body)||Object.keys(body).length!==1||!AUDIT_VIEWS.includes(body.view))
+          return json({error:"Invalid coverage view"},400);
+        const row = await db.prepare("SELECT p.payload,s.sha256 FROM forecast_snapshot s JOIN forecast_payload p ON s.sha256=p.sha256 WHERE s.view=? ORDER BY s.rank_key DESC,s.id DESC LIMIT 1").bind(body.view).first();
+        if(!row)return json({error:"Snapshot not published"},404);
+        const snapshot=await checkedSnapshot(row);
+        const summary=summarizeCoverage(body.view,JSON.parse(snapshot.payload));
+        if(!summary)return json({error:"Unrecognized coverage data"},409);
+        await writeCoverage(db,body.view,row.sha256,summary).run();
+        return json({view:body.view,snapshot_sha:row.sha256,indexed_if_current:true});
       }
       if (path === "/api/storage/job-status" && request.method === "POST") {
         let value;
@@ -384,6 +414,36 @@ export async function storageResponse(request, env) {
       if (String(error).includes("immutable issuance")) return json({ error: "Conflicting immutable issuance" }, 409);
       return json({ error: "Storage operation failed" }, 503);
     }
+  }
+  if (path === "/api/hourly/d1-status") {
+    if (!["GET","HEAD"].includes(request.method)) return json({error:"Method not allowed"},405);
+    const db=env.FORECAST_DB;
+    if (!db) return json({error:"D1 binding unavailable"},503);
+    try {
+      const cities={};
+      for (const [city,view] of [["chicago","latest"],["sf","sf"]]) {
+        const row=await db.prepare("SELECT s.created_at,s.sha256,p.payload FROM forecast_snapshot s JOIN forecast_payload p ON p.sha256=s.sha256 WHERE s.view=? ORDER BY s.rank_key DESC,s.id DESC LIMIT 1").bind(view).first();
+        if (!row) {cities[city]={state:"not_saved"};continue;}
+        const value=JSON.parse((await checkedSnapshot(row)).payload);
+        const issuance=city==="sf"?value.forecast:value;
+        const target=city==="sf"?issuance?.target:issuance?.target_hour;
+        if (!validTarget(target)) {cities[city]={state:"invalid_target"};continue;}
+        const archive=await db.prepare("SELECT sha256,payload FROM forecast_issuance WHERE city=? AND archive_key=?").bind(city,archiveKey(target)).first();
+        const matched=archive && await digest(archive.payload)===archive.sha256 && await digest(serialize(issuance))===archive.sha256;
+        cities[city]={state:matched?"saved_and_verified":"archive_missing_or_mismatch",target,published_at:row.created_at};
+      }
+      const ready=Object.values(cities).every(c=>c.state==="saved_and_verified");
+      const response=json({storage:"D1",state:ready?"verified":"incomplete",cities,checked_at:new Date().toISOString()});
+      return request.method==="HEAD"?new Response(null,{headers:response.headers}):response;
+    } catch { return json({error:"D1 schema unavailable or snapshot integrity check failed"},503); }
+  }
+  if (path === "/api/hourly/coverage-audit") {
+    if (!["GET","HEAD"].includes(request.method)) return json({error:"Method not allowed"},405);
+    if (!env.FORECAST_DB) return json({error:"Coverage index unavailable"},503);
+    try {
+      const response=json(await getCoverage(env.FORECAST_DB));
+      return request.method === "HEAD" ? new Response(null,{headers:response.headers}) : response;
+    } catch { return json({error:"Coverage index unavailable"},503); }
   }
   if (path === "/api/hourly/refresh-status" && request.method === "GET" && env.FORECAST_DB) {
     try {
