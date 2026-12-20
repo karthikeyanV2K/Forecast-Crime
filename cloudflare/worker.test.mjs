@@ -7,14 +7,14 @@ const env = { ASSETS: { fetch: () => new Response("frontend") } };
 
 test("serves frontend assets and SPA navigation without calling Render", async () => {
   const worker = createWorker(() => { throw new Error("unexpected backend request"); });
-  for (const path of ["/", "/assets/index.js", "/dashboard"]) {
+  for (const path of ["/", "/assets/index.js", "/dashboard", "/hourly", "/hourly/"]) {
     const res = await worker.fetch(new Request(SITE + path), env);
     assert.equal(await res.text(), "frontend");
   }
 });
 
-test("proxies dashboard, map and API routes to the fixed Render origin", async () => {
-  for (const path of ["/api/health?x=1", "/api/export/csv", "/hourly", "/world.svg"]) {
+test("proxies map and API routes to the fixed Render origin", async () => {
+  for (const path of ["/api/health?x=1", "/api/export/csv", "/world.svg"]) {
     const worker = createWorker(async (target, init) => {
       assert.equal(target.href, "https://forecast-crime.onrender.com" + path);
       assert.equal(init.method, "GET");
@@ -87,4 +87,16 @@ test("cron signs only the fixed Render schedule route; no public invocation", as
   assert.equal(calls, 2);
   const failure = createWorker(async () => new Response(null, { status: 503 }));
   await assert.rejects(failure.scheduled({scheduledTime: at}, {FORECAST_STORAGE_TOKEN: secret}), /503/);
+});
+
+test("legacy hourly bookmarks serve the built index, never old Render HTML", async () => {
+  const worker = createWorker(() => { throw new Error("unexpected Render access"); });
+  const assets = { ASSETS: { fetch: request => {
+    assert.equal(new URL(request.url).pathname, "/");
+    return new Response("<html>Forecast-Crime</html>");
+  }}};
+  for (const path of ["/hourly", "/hourly/"]) {
+    assert.match(await (await worker.fetch(new Request(SITE + path), assets)).text(), /Forecast-Crime/);
+  }
+  assert.equal((await worker.fetch(new Request(SITE + "/hourly", {method:"POST"}),assets)).status,405);
 });

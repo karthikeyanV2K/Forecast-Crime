@@ -24,7 +24,7 @@ export function dailySeries(data?: GlobalSnapshot): Series[] {
     url:l.source_url, reason:l.reason
   }));
 }
-export type HourlyLocation = LocationForecast & {forecast_day?:{day:string;expected:number[];issued_at:string}; source_rows?:number; geocoded_rows?:number; h3?:{target:string;state:string;cells:Record<string,{expected:number;hourly_expected?:number[];boundary:[number,number][];center:[number,number]}>}};
+export type HourlyLocation = LocationForecast & {forecast_day?:{day:string;expected:number[];issued_at:string}; source_rows?:number; geocoded_rows?:number; h3_hourly_issued?:{day:string;expected:Record<string,number[]>;issued_at:string}[]; h3?:{target:string;state:string;cells:Record<string,{expected:number;hourly_expected?:number[];boundary:[number,number][];center:[number,number]}>}};
 export type HourlySnapshot = {fetched_at:string; locations:Record<string,HourlyLocation>;unsupported:Record<string,string>};
 export function hourlySeries(data?:HourlySnapshot):Series[] {
  return Object.entries(data?.locations||{}).map(([key,l])=>({key:"schedule:"+key,name:l.name,country:l.country,frequency:"hourly",state:l.state,unit:l.count_unit||"Provider records",forecast:l.forecast,history:l.issued||[],retrospective:l.metrics?.recent_backtest,model:l.metrics,trained_at:l.trained_at,through:l.through,url:l.source_url,reason:l.reason,schedule:l.forecast_day,timezone:l.timezone,dataNote:"24-hour schedule issued in advance; reporting lag applies. Not a live dispatch feed."}));

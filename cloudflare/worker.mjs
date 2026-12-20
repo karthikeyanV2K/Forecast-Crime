@@ -12,7 +12,7 @@ async function scheduleSignature(secret, at, scope) {
 
 function isBackendPath(path) {
   return path === "/api" || path.startsWith("/api/") ||
-    path === "/hourly" || path === "/hourly/" || path === "/world.svg";
+    path === "/world.svg";
 }
 
 // Keep the public frontend and its API same-origin. Render remains the
@@ -43,6 +43,11 @@ export function createWorker(upstreamFetch = fetch) {
       const url = new URL(request.url);
       // Do not proxy the machine-only scheduler route through the public Worker.
       if (url.pathname.startsWith("/api/internal/")) return Response.json({ detail: "Not Found" }, { status: 404 });
+      // Legacy public bookmarks must use the same built dashboard as the root.
+      if (url.pathname === "/hourly" || url.pathname === "/hourly/") {
+        if (!["GET", "HEAD"].includes(request.method)) return new Response(null, { status: 405, headers: { allow: "GET, HEAD" } });
+        return env.ASSETS.fetch(new Request(new URL("/", url), request));
+      }
       const stored = await storageResponse(request, env);
       if (stored) return stored;
       if (!isBackendPath(url.pathname)) return env.ASSETS.fetch(request);
