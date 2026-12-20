@@ -25,7 +25,7 @@ from ingest import registry
 app = FastAPI(title="Crime Incident Forecast & Verification Engine")
 
 PUBLIC_API_READS = {"/api/health", "/api/hourly/refresh-status",
-    *("/api/hourly/" + name for name in ("latest", "sf", "verified", "backtest", "issued", "headlines", "regions", "observed", "global"))}
+    *("/api/hourly/" + name for name in ("latest", "sf", "verified", "backtest", "issued", "headlines", "regions", "observed", "global", "national-homicide", "national-violent", "national-property", "national-corruption", "national-trafficking", "national-environment", "national-rate", "national-index"))}
 
 @app.middleware("http")
 async def protect_workspace(request: Request, call_next):
@@ -598,7 +598,7 @@ def hourly_results(view: str):
         data["stale"] = now - pd.Timestamp(data["latest_dispatch"]) > pd.Timedelta(minutes=45)
         data["expired"] = now >= pd.Timestamp(data["forecast"]["target"])
         return data
-    if view not in ("latest", "verified", "backtest", "issued", "headlines", "regions", "observed", "global"):
+    if view not in ("latest", "verified", "backtest", "issued", "headlines", "regions", "observed", "global", "national-homicide", "national-violent", "national-property", "national-corruption", "national-trafficking", "national-environment", "national-rate", "national-index"):
         return JSONResponse({"error": "Unknown hourly view"}, status_code=404)
     path = ROOT / (view + ".json")
     if not path.exists():

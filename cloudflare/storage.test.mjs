@@ -299,3 +299,20 @@ test("global daily forecast snapshots remain immutable and publicly readable", a
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_snapshot WHERE view='global'").get().n,2);
   assert.throws(()=>sql.exec("DELETE FROM forecast_snapshot WHERE view='global'"),/immutable snapshot/);
 });
+
+test("annual reports and refresh receipts are protected and immutable", async () => {
+  const {call,sql}=fixture();
+  await call("/api/storage/init","POST",{});
+  const first={fetched_at:"2026-12-18T12:00:00Z",locations:{india:{history:[[2024,15]],forecast:{target:"2027",expected:15}}}};
+  const second={...first,fetched_at:"2026-12-19T12:00:00Z"};
+  const receipt={fetched_at:second.fetched_at,checks:{"national-homicide":second.fetched_at}};
+  assert.equal((await call("/api/storage/publish","POST",{archive:[],views:{"national-homicide":first}},false)).status,401);
+  for(const item of [first,second]) assert.equal((await call("/api/storage/publish","POST",{archive:[],views:{"national-homicide":item}})).status,200);
+  assert.equal((await call("/api/storage/publish","POST",{archive:[],views:{"national-index":receipt}})).status,200);
+  assert.deepEqual(await (await call("/api/hourly/national-homicide","GET",undefined,false)).json(),second);
+  assert.deepEqual(JSON.parse((await (await call("/api/storage/view?view=national-index")).json()).snapshot.payload),receipt);
+  age(sql,"view='national-homicide'");
+  await call("/api/storage/maintenance","POST",{});
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM forecast_snapshot WHERE view='national-homicide'").get().n,2);
+  assert.throws(()=>sql.exec("DELETE FROM forecast_snapshot WHERE view='national-homicide'"),/immutable snapshot/);
+});

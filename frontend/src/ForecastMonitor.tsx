@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { fmtNum, shortDate } from "./AppParts";
 import type { ObservationSnapshot } from "./ObservedMap";
 import NewsFeed, { type Headlines } from "./NewsFeed";
-import { dailySeries, ForecastList, ComparisonPanel, CalculationChart, RetrainPanel, type GlobalSnapshot, type Series } from "./GlobalAnalysis";
+import { NATIONAL_VIEWS, nationalSeries, type NationalKey, type NationalSnapshot, dailySeries, ForecastList, ComparisonPanel, CalculationChart, RetrainPanel, type GlobalSnapshot, type Series } from "./GlobalAnalysis";
 
 const ObservedMap = lazy(() => import("./ObservedMap"));
 const btn = "monitor-button";
@@ -14,11 +14,11 @@ type Compared = { target_hour: string; observed: number; expected_incidents: num
 type SF = { forecast: { target: string; issued: string; estimates: { with_dispatch: number; calendar: number } }; expired?: boolean; stale?: boolean; latest_dispatch: string;
   prospective?: { hours: number; comparisons?: { target: string; observed: number; with_dispatch: number }[]; mean_absolute_error?: { with_dispatch: number } | null } };
 type Regions = { fetched_at: string; target: string; through: string; areas: Record<string, { estimate: number; latest: number }>; withheld?: string[] };
-type Views = { latest: Chicago; sf: SF; verified: Compared[]; headlines: Headlines; regions: Regions; observed: ObservationSnapshot; global: GlobalSnapshot };
+type Views = { latest: Chicago; sf: SF; verified: Compared[]; headlines: Headlines; regions: Regions; observed: ObservationSnapshot; global: GlobalSnapshot } & Record<NationalKey,NationalSnapshot>;
 type Key = keyof Views;
 type Read = { [K in Key]?: { value?: Views[K]; error?: string } };
 type Job = { state: string; trigger?: "scheduled" | "manual"; current?: string; sources?: Record<string, string>; cities?: Record<string, string>; error?: string; finished_at?: string };
-const keys: Key[] = ["latest", "sf", "verified", "headlines", "regions", "observed", "global"];
+const keys: Key[] = ["latest", "sf", "verified", "headlines", "regions", "observed", "global", ...NATIONAL_VIEWS];
 const names: Record<string, string> = { latest: "Chicago", sf: "San Francisco", chicago: "Chicago", verified: "Scoring", headlines: "Crime-related headlines", regions: "UK monthly areas", observed: "Official H3 map", global: "Global daily models" };
 
 async function request(path: string, init: RequestInit = {}) {
@@ -119,6 +119,7 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
   const daily = dailySeries(global);
   const series: Series[] = [
     ...daily,
+    ...NATIONAL_VIEWS.flatMap(view=>nationalSeries(view, reads[view]?.value)),
     ...(c ? [{key:"hourly:chicago",name:"Chicago",country:"United States",frequency:"hourly",state:c.expired?"expired":"issued",unit:"Reported incidents",
       forecast:{target:c.target_hour,expected:c.expected_incidents,observed:null},
       history:(reads.verified?.value || []).filter(r=>r.status==="compared_with_published_counts").map(r=>({target:r.target_hour,expected:r.expected_incidents,observed:r.observed,error:r.observed-r.expected_incidents}))}] : []),
@@ -194,7 +195,8 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
       <ForecastList series={series} selected={active?.key || ""} onSelect={selectSeries} />
       <ComparisonPanel series={active} />
       <RetrainPanel series={active} jobState={job ? stateName(job.state) : "Unknown"} />
-      <p className="monitor-meta">{readError(reads.global)}{global ? ` · daily data saved ${shortDate(global.fetched_at)} UTC` : " · Global daily models await server refresh."} · Locations without official data remain unknown.</p>
+      <details className={card}><summary className="monitor-summary">International source coverage</summary>{NATIONAL_VIEWS.map(view=>{const report=reads[view]?.value;return <p key={view} className="monitor-meta">{view.replace("national-","")} · {readError(reads[view])}{report ? ` · ${fmtNum(report.source_rows)} provider rows · ${fmtNum(Object.keys(report.locations).length)} series`:""}</p>})}</details>
+      <p className="monitor-meta">{readError(reads.global)}{global ? ` · daily data saved ${shortDate(global.fetched_at)} UTC` : " · Global daily models await server refresh."} · National reports are annual; locations without official data remain unknown.</p>
     <div className={card}>
       <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Forecast notifications</h3><button className={btn} onClick={enableNotifications}>{notify ? "Turn off browser notifications" : "Enable browser notifications"}</button></div>
       <p className="text-sm text-slate-300">New issuances appear here. Optional browser notifications work while Overview is open; they are not emergency alerts or background push.</p>

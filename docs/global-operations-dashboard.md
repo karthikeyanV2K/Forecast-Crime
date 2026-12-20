@@ -42,3 +42,32 @@ Do not fabricate results or expose admin secrets to public browsers.
 
 Local checks: python -m unittest discover -s tests -p test_global_daily.py;
 node --test cloudflare/*.test.mjs; cd frontend && npm run build.
+
+## Worldwide official annual layer
+
+The seven new sources are UNODC homicide victim counts, violent offences,
+property/other offences, corruption, trafficking and environmental offences,
+and World Bank/UNODC homicide rates (per 100,000 people). They are annual
+national/provider-jurisdiction observations, not street-level incident
+predictions or comprehensive crime totals. Overlapping categories and rates
+must never be added together. The rate series extends to 1990; count series
+have different start years and reporting gaps.
+
+The live local source-validation run found 214 ISO country/territory codes
+with actual observations, 33,986 valid series-year observations, and 878
+eligible forecasts across 99 codes. The numbers describe this run, not
+permanent coverage. The other countries are explicitly historical-only or
+unsupported. Annual estimates target the following year; a contiguous
+series, at least five training years, three horizon-matched retrospective
+checks, and a maximum four-year horizon are required. Earlier forecasts
+remain unchanged; later observations are matched to their original estimate.
+Retrospective accuracy is not prospective accuracy.
+
+The existing authenticated full atlas refresh writes each annual view
+independently, verifies the readback, and checks reports weekly. Normalized
+source hashes prevent duplicate large payloads when the source has not
+changed; a small national-index receipt records the check. Old snapshots
+remain immutable. The largest initial report was about 1.04 MB; existing
+D1 row/body limits apply, and storage/growth must still be monitored.
+No new credentials, tables, automation or public write endpoint are required.
+These local checks did not write to production D1.
