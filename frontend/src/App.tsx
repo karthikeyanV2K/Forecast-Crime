@@ -422,8 +422,8 @@ export default function App() {
             </div>
             <div className="flex flex-wrap gap-3 mt-4">
               <button className={action} disabled={!!busy} onClick={() => runForecast()}>Run forecast</button>
-              <a className={action} href="/hourly#areas">Hourly and monthly areas</a>
-              <a className={action} href="/hourly#audit">Forecast evaluation</a>
+              <a className={action} href="#city-forecasts">Hourly and monthly areas</a>
+              <a className={action} href="#verification">Forecast evaluation</a>
             </div>
             <p className="mt-3 text-sm text-slate-400">Expected reported counts are estimates; intervals are heuristic. They are not probabilities of individual harm.</p>
           </section>
@@ -439,7 +439,7 @@ export default function App() {
           <section className={panel}><h2 className="text-lg mb-3">News search</h2>
             <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); loadLatestNews(newsCity); }}>
               <input className={field} value={newsCity} onChange={(e) => setNewsCity(e.target.value)} placeholder="City or region" aria-label="News city" />
-              <button className={action} type="submit">Search headlines</button><a className={action} href="/hourly#world">World headlines</a>
+              <button className={action} type="submit">Search headlines</button><a className={action} href="#news-feed">World headlines</a>
             </form>
             <ul className="mt-4 divide-y divide-slate-800">{latestNews.map((a, i) => <li key={i} className="py-3">
               <a className="text-sky-300 hover:underline" href={typeof a.link === "string" && /^https?:\/\//i.test(a.link) ? a.link : undefined} target="_blank" rel="noreferrer">{a.title || "Untitled"}</a>

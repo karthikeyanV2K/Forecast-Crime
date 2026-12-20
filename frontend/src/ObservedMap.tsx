@@ -8,7 +8,7 @@ export type Cell = { h3: string; count: number; lat: number; lon: number; bounda
 export type ObservationSource = {
   city: string; country: string; source: string; source_url: string;
   state: "sampled" | "no_usable_reports" | "retained_after_error" | "unavailable";
-  fetched_at?: string; since?: string; latest_report_date?: string | null;
+  forecastHour?:number|null; timezone?:string; fetched_at?: string; since?: string; latest_report_date?: string | null;
   crime_reports?: number; sample_rows?: number; capped?: boolean; displayed_cells?: number; withheld_cells?: number;
   cells: Cell[];
 };
@@ -78,9 +78,9 @@ function AggregateCells({sources,forecast,selected,forecastHour}:{sources:Observ
   if(zoom<=7&&!selected)return null;
   return <>{sources.flatMap(s=>s.cells.filter(validCell).map(cell=><Polygon key={s.source+"-"+cell.h3} positions={cell.boundary}
     pathOptions={{color:s.state==="retained_after_error"?"#af8b65":forecast?"#5ae0ae":"#38bdf8",fillOpacity:Math.min(.8,.25+Math.sqrt(cell.count)/9),weight:1}}>
-    <Popup><strong>{s.city} · {forecast?(forecastHour===null||forecastHour===undefined?"daily aggregate estimate":String(forecastHour).padStart(2,"0")+":00 local hourly estimate"):"reported incident sample"}</strong><br/>
+    <Popup><strong>{s.city} · {forecast?((s.forecastHour??forecastHour)===null||(s.forecastHour??forecastHour)===undefined?"daily aggregate estimate":String(s.forecastHour??forecastHour).padStart(2,"0")+":00 local hourly estimate"):"reported incident sample"}</strong><br/>
       {cell.count.toLocaleString("en",{maximumFractionDigits:3})} {forecast?"expected provider records":"sampled reports"}<br/>
-      {s.since||"—"} to {s.latest_report_date||"—"}<br/>
+      {forecast?<>{s.since||"Unknown target"} · {s.timezone||"Unknown timezone"}<br/>Issued {s.fetched_at||"timestamp unavailable"}</>:<>{s.since||"—"} to {s.latest_report_date||"—"}</>}<br/>
       <small>H3 cell {cell.h3}<br/>Cell center {cell.lat.toFixed(4)}, {cell.lon.toFixed(4)}<br/>Aggregate only, not an exact incident address or predicted event.{s.state==="retained_after_error"?" Earlier saved data.":""}</small>
     </Popup>
   </Polygon>))}</>;
