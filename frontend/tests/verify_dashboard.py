@@ -16,9 +16,13 @@ def read(path):
     return json.loads((root/path).read_text())
 hourly=read("local-hourly-final.json")
 if (root/"local-hourly-extra.json").exists(): hourly.update(read("local-hourly-extra.json"))
+for key in ("chicago","sanfrancisco"):
+    if (root/f"local-hourly-new-{key}.json").exists():hourly[key]=read(f"local-hourly-new-{key}.json")
+if (root/"local-hourly-austin.json").exists():hourly["austin"]=read("local-hourly-austin.json")
 now=datetime.now(timezone.utc).isoformat()
 responses={"global-hourly":{"fetched_at":now,"locations":hourly,"unsupported":{}},
            "regional-colombia-homicide":read("local-regional-colombia-homicide.json"),
+           "d1-status":{"storage":"D1","state":"verified","cities":{"chicago":{"state":"saved_and_verified"},"sf":{"state":"saved_and_verified"}}},
            "coverage-audit":{"views":[],"disclaimer":"Local test: production audit not fetched."},
            "observed":{"fetched_at":now,"resolution":8,"window_days":30,"row_limit":1000,"min_cell_count":3,"sources":{}},
            "refresh-status":{"state":"idle"}}
@@ -57,6 +61,10 @@ with sync_playwright() as w:
         page.locator("#live-map > label select").first.select_option("chicago")
         page.wait_for_timeout(800)
         assert page.locator('.leaflet-overlay-pane path[stroke="#5ae0ae"]').count()>0, "No eligible H3 forecast polygon rendered"
+        if any("hourly_expected" in c for c in hourly["chicago"]["h3"]["cells"].values()):
+            page.locator("#live-map > label select").last.select_option("12")
+            page.wait_for_function('document.querySelectorAll(".leaflet-overlay-pane path[stroke=\\"#5ae0ae\\"]").length > 0')
+        page.get_by_text("D1 receipt: verified",exact=True).wait_for()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"),f"overflow {width}"
         assert not errors,errors
         print(f"PASS {width}x{height}: map, regional chart axes, no-data state, H3 zoom, no JS errors or overflow",flush=True)

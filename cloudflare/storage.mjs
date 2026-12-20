@@ -415,6 +415,28 @@ export async function storageResponse(request, env) {
       return json({ error: "Storage operation failed" }, 503);
     }
   }
+  if (path === "/api/hourly/d1-status") {
+    if (!["GET","HEAD"].includes(request.method)) return json({error:"Method not allowed"},405);
+    const db=env.FORECAST_DB;
+    if (!db) return json({error:"D1 binding unavailable"},503);
+    try {
+      const cities={};
+      for (const [city,view] of [["chicago","latest"],["sf","sf"]]) {
+        const row=await db.prepare("SELECT s.created_at,s.sha256,p.payload FROM forecast_snapshot s JOIN forecast_payload p ON p.sha256=s.sha256 WHERE s.view=? ORDER BY s.rank_key DESC,s.id DESC LIMIT 1").bind(view).first();
+        if (!row) {cities[city]={state:"not_saved"};continue;}
+        const value=JSON.parse((await checkedSnapshot(row)).payload);
+        const issuance=city==="sf"?value.forecast:value;
+        const target=city==="sf"?issuance?.target:issuance?.target_hour;
+        if (!validTarget(target)) {cities[city]={state:"invalid_target"};continue;}
+        const archive=await db.prepare("SELECT sha256,payload FROM forecast_issuance WHERE city=? AND archive_key=?").bind(city,archiveKey(target)).first();
+        const matched=archive && await digest(archive.payload)===archive.sha256 && await digest(serialize(issuance))===archive.sha256;
+        cities[city]={state:matched?"saved_and_verified":"archive_missing_or_mismatch",target,published_at:row.created_at};
+      }
+      const ready=Object.values(cities).every(c=>c.state==="saved_and_verified");
+      const response=json({storage:"D1",state:ready?"verified":"incomplete",cities,checked_at:new Date().toISOString()});
+      return request.method==="HEAD"?new Response(null,{headers:response.headers}):response;
+    } catch { return json({error:"D1 schema unavailable or snapshot integrity check failed"},503); }
+  }
   if (path === "/api/hourly/coverage-audit") {
     if (!["GET","HEAD"].includes(request.method)) return json({error:"Method not allowed"},405);
     if (!env.FORECAST_DB) return json({error:"Coverage index unavailable"},503);

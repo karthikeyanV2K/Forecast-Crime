@@ -392,7 +392,7 @@ test("coverage distinguishes unsupported, stale, observed and forecast data, and
   assert.equal(newest.state,"indexed");
   assert.match(newest.snapshot_sha,/^[a-f0-9]{64}$/);
   assert.deepEqual(newest.summary,{unit:"locations",total:6,forecast_available:1,historical_only:1,retained:1,withheld:1,
-    observed_only:1,unknown:1,h3_forecast_cells:2,countries_with_data:["CA","US"],source_rows:230});
+    observed_only:1,unknown:1,h3_forecast_cells:2,h3_hourly_cells:0,countries_with_data:["CA","US"],source_rows:230});
   const old={fetched_at:"2026-12-17T12:00:00Z",locations:{}};
   assert.equal((await call("/api/storage/publish","POST",{archive:[],views:{"global-hourly":old}})).status,200);
   response=await (await call("/api/hourly/coverage-audit","GET",undefined,false)).json();
@@ -454,4 +454,26 @@ test("observed H3 samples stay separate from eligible model counts even when low
   assert.equal(item.withheld,1);
   assert.equal(item.forecast_available,0);
   assert.equal(item.h3_forecast_cells,null);
+});
+
+test("public D1 status directly verifies both snapshots against immutable archives", async () => {
+  const {call,sql}=fixture();
+  assert.equal((await call("/api/hourly/d1-status","GET",undefined,false)).status,503);
+  await call("/api/storage/init","POST",{});
+  let state=await (await call("/api/hourly/d1-status","GET",undefined,false)).json();
+  assert.equal(state.state,"incomplete");
+  assert.equal(state.cities.chicago.state,"not_saved");
+  const batch=chicagoBatch("16");
+  batch.archive.push(sfEntry);
+  batch.views.sf={city:"San Francisco",forecast:sf,latest_dispatch:"2026-12-18T14:00:00",prospective:{hours:0}};
+  assert.equal((await call("/api/storage/publish","POST",batch)).status,200);
+  state=await(await call("/api/hourly/d1-status","GET",undefined,false)).json();
+  assert.equal(state.storage,"D1");
+  assert.equal(state.state,"verified");
+  assert.equal(state.cities.sf.target,sf.target);
+  assert.equal((await call("/api/hourly/d1-status","POST",{},false)).status,405);
+  sql.exec("DROP TRIGGER issuance_no_update; UPDATE forecast_issuance SET payload='{}' WHERE city='sf'");
+  state=await(await call("/api/hourly/d1-status","GET",undefined,false)).json();
+  assert.equal(state.state,"incomplete");
+  assert.equal(state.cities.sf.state,"archive_missing_or_mismatch");
 });

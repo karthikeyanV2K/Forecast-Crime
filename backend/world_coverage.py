@@ -9,6 +9,7 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 from threading import Lock
 import math
+import os
 import unicodedata
 
 import geonamescache
@@ -183,6 +184,24 @@ def catalog(country=None,q="",offset=0,limit=100):
     selected=index.get(country,()) if country else ()
     matches=[x for x in selected if query in x[2]]
     page=matches[offset:offset+limit]
+    detail=None
+    detail_dir=os.environ.get("GEONAMES_DETAIL_DIR")
+    if country and detail_dir:
+        try:
+            from .geography_detail import read
+        except ImportError:
+            from geography_detail import read
+        detail=read(country,q,offset,limit,detail_dir)
+    if detail:
+        city_rows=[]
+        for ident,name,admin1,lat,lon,kind,feature in detail["rows"]:
+            row=_city_row(country,(str(ident),name,_fold(name),admin1,lat,lon),by_subdivision)
+            row.update(kind=kind,level="island" if kind=="island" else "populated_place",feature_code=feature)
+            city_rows.append(row)
+        total=detail["total"]
+    else:
+        city_rows=[_city_row(country,item,by_subdivision) for item in page]
+        total=len(matches)
     summary=[
         _country_row(code,name,subdivisions.get(code,()),len(index.get(code,())))
         for code,name in sorted(countries.items(),key=lambda x: (_fold(x[1]),x[0]))
@@ -198,9 +217,11 @@ def catalog(country=None,q="",offset=0,limit=100):
         "countries":summary,"supplemental_regions":extra,"selected_country":country,
         "subdivisions":[_subdivision_row(code,name,kind,parent,country)
                         for code,name,kind,parent in subdivisions.get(country,())],
-        "cities":[_city_row(country,item,by_subdivision) for item in page],
-        "city_page":{"total":len(matches),"offset":offset,"limit":limit,
-                     "next_offset":offset+limit if offset+limit<len(matches) else None},
+        "cities":city_rows,
+        "country_detail_scope":"geonames_country_extract" if detail else "cities15000",
+        "country_detail_count":detail["inventory"] if detail else None,
+        "city_page":{"total":total,"offset":offset,"limit":limit,
+                     "next_offset":offset+limit if offset+limit<total else None},
         "limitations":LIMITATIONS,
     }
 

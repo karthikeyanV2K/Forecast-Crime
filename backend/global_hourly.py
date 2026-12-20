@@ -22,6 +22,8 @@ CAP = 100_000
 PAGE = 5000
 MIN_CELL_RECORDS = 30
 MAX_CELLS = 100
+MAX_HOURLY_CELLS = 12
+MIN_HOURLY_RECORDS = 120
 MODEL = "lagged-weekday-hour-count-v1"
 # Local floating occurrence timestamps; source-specific record units.
 SOURCES = {
@@ -30,6 +32,7 @@ SOURCES = {
     "seattle": ("Seattle","United States","America/Los_Angeles","data.seattle.gov","tazs-3rd5","offense_id","offense_date",None,"latitude","longitude"),
     "dallas": ("Dallas","United States","America/Chicago","www.dallasopendata.com","qv6i-rri7","servnumid","date1","time1",None,None),
     "boston": ("Boston","United States","America/New_York","data.boston.gov","b973d8cb-eeb2-4e7e-99da-c92938efc9c0","_id","OCCURRED_ON_DATE",None,"Lat","Long"),
+    "austin": ("Austin","United States","America/Chicago","data.austintexas.gov","fdj4-gpfu","incident_report_number","occ_date","occ_time",None,None),
     "newyork": ("New York","United States","America/New_York","data.cityofnewyork.us","5uac-w243","cmplnt_num","cmplnt_fr_dt","cmplnt_fr_tm","latitude","longitude"),
 }
 BOUNDS={"dallas":(32.5,33.1,-97.1,-96.5),"boston":(42.2,42.5,-71.3,-70.8),"chicago":(41.5,42.1,-88.0,-87.4),"sanfrancisco":(37.6,38.0,-123.0,-122.2),"seattle":(47.4,47.8,-122.5,-122.1),"newyork":(40.45,41.0,-74.3,-73.65)}
@@ -94,13 +97,16 @@ def regular_day(day, zone):
 def aggregate(key,rows,start,end):
     _,_,zone,_,_,_,stamp,clock,lat,lon=SOURCES[key]
     z=ZoneInfo(zone)
-    hours=defaultdict(Counter); cells=defaultdict(Counter); valid=0; geocoded=0
+    hours=defaultdict(Counter); cells=defaultdict(Counter); cell_hours=defaultdict(Counter); valid=0; geocoded=0
     for row in rows:
         try:
             raw=row[stamp]
             if clock:
                 clock_value=row[clock]
-                if "T" in clock_value:clock_value=clock_value.split("T",1)[1]
+                if key=="austin":
+                    if not str(clock_value).isdigit() or len(str(clock_value))>4:raise ValueError("invalid HHMM")
+                    hhmm=str(clock_value).zfill(4);clock_value=hhmm[:2]+":"+hhmm[2:]+":00"
+                elif "T" in clock_value:clock_value=clock_value.split("T",1)[1]
                 t=datetime.fromisoformat(raw[:10]+"T"+clock_value)
             else:
                 if len(raw)<16: raise ValueError("date-only")
@@ -118,12 +124,12 @@ def aggregate(key,rows,start,end):
             cell=h3.latlng_to_cell(y,x,8)
         except (ValueError,TypeError,KeyError):
             continue
-        geocoded+=1; cells[t.date()][cell]+=1
+        geocoded+=1; cells[t.date()][cell]+=1; cell_hours[t.date()][(cell,t.hour)]+=1
     days=[start+timedelta(days=i) for i in range((end-start).days)]
     # An all-missing day is unknown, not zero. Require every day and 99% valid time.
     if not rows or valid/len(rows)<.99 or sum(hours[d][0] for d in days)/valid>.95 or any(not hours[d] for d in days): raise ValueError("incomplete timestamps or days")
     regular=[d for d in days if regular_day(d,z)]
-    return regular,hours,cells,valid,geocoded
+    return regular,hours,cells,cell_hours,valid,geocoded
 
 def predict(train,target,vector):
     same=[d for d in train if d.weekday()==target.weekday()]
@@ -150,12 +156,12 @@ def source(key,prior,now,fetch=download):
     name,country,zone,host,dataset,*_=SOURCES[key]
     z=ZoneInfo(zone); today=now.astimezone(z).date()
     target=today+timedelta(days=1); end=today-timedelta(days=LAG); start=end-timedelta(days=DAYS)
-    base={"name":name,"country":country,"timezone":zone,"source_url":f"https://{host}/d/{dataset}" if key!="boston" else f"https://{host}/dataset/crime-incident-reports-august-2015-to-date-source-new-system",
+    base={"name":name,"country":country,"country_code":"US","timezone":zone,"source_url":f"https://{host}/d/{dataset}" if key!="boston" else f"https://{host}/dataset/crime-incident-reports-august-2015-to-date-source-new-system",
           "count_unit":"provider records by local occurrence time","frequency":"hourly","assumed_reporting_lag_days":LAG}
     try:
         if not regular_day(target,z): raise ValueError("DST transition target")
         rows=fetch(key,start,end)
-        days,hours,cells,valid,geo=aggregate(key,rows,start,end)
+        days,hours,cells,cell_hours,valid,geo=aggregate(key,rows,start,end)
         v=lambda d:[hours[d][h] for h in range(24)]
         schedule,b,c,selected,replay=fit(days,target,v)
         # One immutable 24-hour issuance per target day. Prior target values are
@@ -193,6 +199,30 @@ def source(key,prior,now,fetch=download):
         if current_hex:
             hexes={cell:{**hexes.get(cell,{}),"expected":p,"boundary":h3.cell_to_boundary(cell),"center":h3.cell_to_latlng(cell)} for cell,p in current_hex["expected"].items()}
         else:hexes={}
+        # Separately benchmark aggregate cell/hour counts; daily cell totals
+        # are not divided by 24 or substituted for missing hourly evidence.
+        cell_schedules={}
+        for cell,n in sorted(totals.items(),key=lambda p:(-p[1],p[0]))[:MAX_HOURLY_CELLS]:
+            if cell not in hexes or n<MIN_HOURLY_RECORDS or sum(cells[d][cell]>0 for d in selection_days)<12:
+                continue
+            cv=lambda d:[cell_hours[d][(cell,h)] for h in range(24)]
+            p,hb,hc,chosen,_=fit(days,target,cv)
+            cell_schedules[cell]={"expected":p,"baseline_mae":hb,"candidate_mae":hc,"selected":"weekday" if chosen else "mean"}
+        hourly_hex=[dict(i) for i in prior.get("h3_hourly_issued",[])]
+        for item in hourly_hex:
+            d=date.fromisoformat(item["day"])
+            if d in days and sum(cells[d].values())/sum(hours[d].values())>=.80:
+                item["observed"]={cell:[cell_hours[d][(cell,h)] for h in range(24)] for cell in item["expected"]}
+        if cell_schedules and not any(i["day"]==target.isoformat() for i in hourly_hex):
+            hourly_hex.append({"day":target.isoformat(),"expected":{cell:m["expected"] for cell,m in cell_schedules.items()},"issued_at":now.isoformat()})
+        hourly_hex=hourly_hex[-32:]
+        current_hourly=next((i for i in hourly_hex if i["day"]==target.isoformat()),None)
+        if current_hourly:
+            for cell,values in current_hourly["expected"].items():
+                if cell in hexes:
+                    hexes[cell]["hourly_expected"]=values
+                    if cell in cell_schedules:
+                        hexes[cell]["hourly_metrics"]={k:v for k,v in cell_schedules[cell].items() if k!="expected"}
         history=[]
         for item in issued:
             if "observed" in item:
@@ -209,7 +239,7 @@ def source(key,prior,now,fetch=download):
                            "expected":current["expected"][0],"comparison_kind":"lag-matched retrospective model selection; independent prospective scoring pending; publication vintages unavailable"},
                 "h3":{"resolution":8,"frequency":"day","target":target.isoformat(),"state":"forecast_available" if hexes else "insufficient_geocoded_history",
                       "cells":hexes,"coverage":"selected cells only; no individual or exact-location forecast"},
-                "h3_issued":previous_hex}
+                "h3_issued":previous_hex,"h3_hourly_issued":hourly_hex}
     except (ValueError,KeyError,TypeError,OSError,TimeoutError):
         return {**base,**prior,"state":"retained_after_error" if prior.get("forecast") else "insufficient_or_unavailable",
                 "reason":"Official source incomplete, stale, over budget, or unavailable; no new issue"}
@@ -219,4 +249,4 @@ def refresh(prior=None,now=None,fetch=download):
     with ThreadPoolExecutor(max_workers=2) as pool:
         values=list(pool.map(lambda k:source(k,old.get(k,{}),now,fetch),SOURCES))
     return {"fetched_at":now.isoformat(),"model":MODEL,"locations":dict(zip(SOURCES,values)),
-            "unsupported":UNSUPPORTED,"disclaimer":"Reported records only. H3 daily counts are approximate, selected cells only. Unknown elsewhere."}
+            "unsupported":UNSUPPORTED,"disclaimer":"Reported records only. H3 daily and eligible hourly aggregate counts are approximate, selected cells only. Unknown elsewhere."}

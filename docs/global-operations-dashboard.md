@@ -168,3 +168,57 @@ were performed during development.
 A worldwide gazetteer and annual regional data do not imply worldwide
 hourly/H3 forecasts. The existing hourly/cell layer is only available where
 timestamped, geocoded official data pass completeness requirements.
+
+### Next-stage hourly cells and detailed geography
+
+The hourly model additionally issues a 24-hour count schedule for up to
+12 H3 resolution-8 cells per eligible city. Selection requires at least
+120 training records and activity on at least 12 pre-holdout days; a
+lag-matched replay compares weekday and mean models. Values are aggregate
+provider counts, not times or locations of individual events. Existing
+daily H3 and city forecasts are retained. Later complete reporting windows
+are used to score immutable schedules; only the current bounded 32-day
+window is returned, while D1 keeps original global-hourly snapshots.
+No extrapolation to unobserved cells or cities.
+
+Austin's official Crime Reports source exposes occurrence dates and local
+numeric HHMM times, not coordinates in its current schema. Its hourly
+connector must pass the same complete-day checks and withholds H3 rather
+than guessing coordinates from census block groups.
+
+GeoNames full country extracts can optionally be imported into a separate
+read-only gazetteer index on the backend. Download the relevant official
+country ZIP from https://download.geonames.org/export/dump/ (CC BY 4.0):
+```sh
+python backend/geography_detail.py MT MT.zip /path/to/geography
+export GEONAMES_DETAIL_DIR=/path/to/geography
+```
+Repeat by country. Includes all eligible named populated places and named
+island/archipelago features in each imported extract, not every physical
+island or settlement on Earth. Imports are atomic, bounded and offline;
+public requests only query an existing index. If no index exists, the
+cities15000 catalog remains available. Free Render instances do not have
+persistent local storage; provision indexes on durable storage or rebuild
+at deploy before enabling the path. This is separate from forecast D1
+capacity; do not put the complete unfiltered world gazetteer into D1.
+
+### D1 rollout and independent verification
+
+No new database or secret is required. Deploy this Worker and Render
+revision using the existing FORECAST_DB binding and matching storage
+secret. The existing scheduled forecast refresh calls authenticated
+/storage/init (full path /api/storage/init) and runs the schema statements
+idempotently. The dashboard's admin Storage check does the same. No
+manual SQL is needed when this succeeds; the optional additive standalone
+coverage-audit.sql is only for a missing audit table after initialization.
+Do not drop archive tables or immutability triggers.
+
+GET /api/hourly/d1-status is served directly by the Worker; it checks
+the latest Chicago and SF snapshot hashes and matches each against its
+immutable archive hash. No Render fallback or token is used by this
+public read. The public job receipt alone describes the worker's result,
+not independent archive verification; the new endpoint supplies the
+independent check. A missing/mismatched archive or absent D1 binding
+fails closed. The dashboard shows this receipt separately from model status.
+GET /api/hourly/coverage-audit lists regional and H3 coverage; a saved
+view is not proof of broad geographic forecasting accuracy.

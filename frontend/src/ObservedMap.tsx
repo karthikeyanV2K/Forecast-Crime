@@ -71,14 +71,14 @@ function MapControls({source,country,point,units}:{source?:ObservationSource;cou
   }}>Reset view</button>;
 }
 
-function AggregateCells({sources,forecast,selected}:{sources:ObservationSource[];forecast?:boolean;selected:boolean}){
+function AggregateCells({sources,forecast,selected,forecastHour}:{sources:ObservationSource[];forecast?:boolean;selected:boolean;forecastHour?:number|null}){
   const map=useMap();
   const [zoom,setZoom]=useState(map.getZoom());
   useMapEvents({zoomend:()=>setZoom(map.getZoom())});
   if(zoom<=7&&!selected)return null;
   return <>{sources.flatMap(s=>s.cells.filter(validCell).map(cell=><Polygon key={s.source+"-"+cell.h3} positions={cell.boundary}
     pathOptions={{color:s.state==="retained_after_error"?"#af8b65":forecast?"#5ae0ae":"#38bdf8",fillOpacity:Math.min(.8,.25+Math.sqrt(cell.count)/9),weight:1}}>
-    <Popup><strong>{s.city} · {forecast?"daily aggregate estimate":"reported incident sample"}</strong><br/>
+    <Popup><strong>{s.city} · {forecast?(forecastHour===null||forecastHour===undefined?"daily aggregate estimate":String(forecastHour).padStart(2,"0")+":00 local hourly estimate"):"reported incident sample"}</strong><br/>
       {cell.count.toLocaleString("en",{maximumFractionDigits:3})} {forecast?"expected provider records":"sampled reports"}<br/>
       {s.since||"—"} to {s.latest_report_date||"—"}<br/>
       <small>H3 cell {cell.h3}<br/>Cell center {cell.lat.toFixed(4)}, {cell.lon.toFixed(4)}<br/>Aggregate only, not an exact incident address or predicted event.{s.state==="retained_after_error"?" Earlier saved data.":""}</small>
@@ -112,7 +112,7 @@ function WorldLayer({units,status,country,onCountry,coverage}:{units:MapUnit[];s
   </>;
 }
 
-export default function ObservedMap({data,selected,forecast,coverage=false,country="",countryStatus={},onCountry,point,places=[]}:{data?:ObservationSnapshot;selected:string;forecast?:boolean;coverage?:boolean;country?:string;countryStatus?:CountryStatus;onCountry?:(code:string)=>void;point?:PlaceReference;places?:PlaceReference[]}){
+export default function ObservedMap({data,selected,forecast,forecastHour=null,coverage=false,country="",countryStatus={},onCountry,point,places=[]}:{data?:ObservationSnapshot;selected:string;forecast?:boolean;forecastHour?:number|null;coverage?:boolean;country?:string;countryStatus?:CountryStatus;onCountry?:(code:string)=>void;point?:PlaceReference;places?:PlaceReference[]}){
   const [units,setUnits]=useState<MapUnit[]>([]);
   const [geometryError,setGeometryError]=useState(false);
   useEffect(()=>{let active=true;void worldGeography().then(v=>{if(active)setUnits(v)}).catch(()=>{if(active)setGeometryError(true)});return()=>{active=false}},[]);
@@ -125,7 +125,7 @@ export default function ObservedMap({data,selected,forecast,coverage=false,count
       {geometryError&&<TileLayer url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}" attribution="Tiles © Esri" maxZoom={16}/>}
       <ZoomToSelection source={source} country={country} point={point} units={units}/>
       <CoverageMarkers sources={coverage?[]:visible}/>
-      <AggregateCells sources={coverage?[]:visible} forecast={forecast} selected={!!source}/>
+      <AggregateCells sources={coverage?[]:visible} forecast={forecast} forecastHour={forecastHour} selected={!!source}/>
       {coverage&&validPlaces.map(p=><CircleMarker key={p.id} center={[p.latitude,p.longitude]} radius={point?.id===p.id?7:4} pathOptions={{color:"#e2c27a",fillColor:"#e2c27a",fillOpacity:.9,weight:1}}>
         <Tooltip>{p.name} · gazetteer reference</Tooltip>
         <Popup><strong>{p.name}</strong><br/>{p.latitude.toFixed(5)}, {p.longitude.toFixed(5)}<br/><small>Gazetteer place position only, not a crime or forecast point.<br/>{p.coverage_state?.replaceAll("_"," ")||"Coverage unknown"}</small></Popup>

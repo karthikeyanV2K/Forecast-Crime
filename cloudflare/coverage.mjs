@@ -46,6 +46,7 @@ export function summarizeCoverage(view, snapshot) {
     unit, total: 0, forecast_available: 0, historical_only: 0, retained: 0,
     withheld: 0, observed_only: 0, unknown: 0,
     h3_forecast_cells: view === "global-hourly" ? 0 : null,
+    h3_hourly_cells: view === "global-hourly" ? 0 : null,
     countries_with_data: [],
     source_rows: integerCount(snapshot.source_rows) ? snapshot.source_rows : null,
   };
@@ -70,6 +71,7 @@ export function summarizeCoverage(view, snapshot) {
     if (knownCountry(r.country_code) && ["forecast_available","historical_only","observed_only"].includes(state)) countries.add(r.country_code);
     if (view === "global-hourly" && state === "forecast_available" && r.h3?.state === "forecast_available") {
       summary.h3_forecast_cells += records(r.h3.cells).filter(c => finiteCount(c?.expected)).length;
+      summary.h3_hourly_cells += records(r.h3.cells).filter(c=>finiteCount(c?.expected)&&Array.isArray(c?.hourly_expected)&&c.hourly_expected.length===24&&c.hourly_expected.every(finiteCount)).length;
     }
   }
   summary.countries_with_data = [...countries].sort();

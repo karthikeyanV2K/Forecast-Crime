@@ -43,6 +43,9 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState("all");
+  const [mapHour,setMapHour]=useState<number|null>(null);
+  const [d1Status,setD1Status]=useState<{state:string;cities:Record<string,{state:string;target?:string}>}|null>(null);
+  const [d1Error,setD1Error]=useState("");
   const [mapMode,setMapMode]=useState<"observed"|"forecast"|"coverage">("coverage");
   const [country,setCountry]=useState("");
   const [point,setPoint]=useState<PlaceReference>();
@@ -58,6 +61,8 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
   const activeAdmin = useRef(adminToken);
   activeAdmin.current = adminToken;
 
+  const loadD1=useCallback(async()=>{try{const v=await request("/api/hourly/d1-status");if(v.storage!=="D1"||!v.cities)throw Error("No D1 receipt");setD1Status(v);setD1Error("")}catch(e){setD1Status(null);setD1Error(e instanceof Error?e.message:"Unavailable")}},[]);
+  useEffect(()=>{void loadD1();const timer=window.setInterval(()=>void loadD1(),60000);return()=>window.clearInterval(timer)},[loadD1]);
   const load = useCallback(async () => {
     if (fetching.current) return;
     fetching.current = true;
@@ -138,7 +143,7 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
   const global = reads.global?.value;
   const daily = dailySeries(global);
   const hourly=reads["global-hourly"]?.value;
-  const predictedAtlas:ObservationSnapshot|undefined=hourly ? {fetched_at:hourly.fetched_at,resolution:8,window_days:1,row_limit:100,min_cell_count:30,sources:Object.fromEntries(Object.entries(hourly.locations).map(([key,l])=>[key,{city:l.name,country:l.country,source:"forecast:"+key,source_url:l.source_url||"",state:l.state==="forecast_available"?"sampled":"retained_after_error",since:l.h3?.target,latest_report_date:l.h3?.target,cells:Object.entries(l.h3?.cells||{}).map(([h3,c])=>({h3,count:c.expected,lat:c.center[0],lon:c.center[1],boundary:c.boundary}))}]))} : undefined;
+  const predictedAtlas:ObservationSnapshot|undefined=hourly ? {fetched_at:hourly.fetched_at,resolution:8,window_days:1,row_limit:100,min_cell_count:30,sources:Object.fromEntries(Object.entries(hourly.locations).map(([key,l])=>[key,{city:l.name,country:l.country,source:"forecast:"+key,source_url:l.source_url||"",state:l.state==="forecast_available"?"sampled":"retained_after_error",since:l.h3?.target,latest_report_date:l.h3?.target,cells:Object.entries(l.h3?.cells||{}).flatMap(([h3,c])=>{const count=mapHour===null?c.expected:c.hourly_expected?.[mapHour];return typeof count==="number"&&Number.isFinite(count)?[{h3,count,lat:c.center[0],lon:c.center[1],boundary:c.boundary}]:[]})}]))} : undefined;
   const mapData=mapMode==="forecast"?predictedAtlas:atlas;
   const series: Series[] = [
     ...daily,
@@ -208,14 +213,15 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
     <div className="command-grid">
     <div className="command-left">
     <section className={card} id="live-map">
-      <div className="monitor-heading"><div><h2>Official report map</h2><p>{mapMode==="forecast"?"Daily forecast coverage":mapMode==="coverage"?"Country and territory data availability":"Observed aggregate coverage"}</p></div><span className="monitor-tag">H3 cells</span></div>
+      <div className="monitor-heading"><div><h2>Official report map</h2><p>{mapMode==="forecast"?"Daily / hourly aggregate forecast coverage":mapMode==="coverage"?"Country and territory data availability":"Observed aggregate coverage"}</p></div><span className="monitor-tag">H3 cells</span></div>
       <p className="text-sm text-slate-300">Approx. 460 m cell edge. Zoom to inspect aggregate counts. Uncovered areas are unknown; cells never identify individual incidents.</p>
       {mapMode!=="coverage"&&<label className="map-filter">Map coverage<select value={selected} onChange={e => {setSelected(e.target.value); const key="daily:"+e.target.value; if (series.some(l=>l.key===key)) setAnalysisKey(key);}}><option value="all">World map</option>{Object.entries(mapData?.sources || {}).map(([key, source]) => <option key={key} value={key}>{source.city}</option>)}</select></label>}
-      <label className="map-filter">Map layer<select value={mapMode} onChange={e=>{setMapMode(e.target.value as "observed"|"forecast"|"coverage");setSelected("all")}}><option value="coverage">Global data coverage</option><option value="observed">Published observations</option><option value="forecast">Daily H3 estimates</option></select></label>
-      <div className="observed-map-frame"><Suspense fallback={<p>Loading map…</p>}><ObservedMap data={mapData} selected={selected} forecast={mapMode==="forecast"} coverage={mapMode==="coverage"} country={country} countryStatus={countryStatus} onCountry={changeCountry} point={point} places={places} /></Suspense></div>
-      <div className="map-legend">{mapMode==="coverage"?<><span><i style={{background:"#24af9c"}}/>Annual estimate</span><span><i style={{background:"#6791d1"}}/>History</span><span><i style={{background:"#af8b65"}}/>Retained</span><span><i style={{background:"#43586b"}}/>Unverified / not loaded</span></>:<span><i />{mapMode==="forecast"?"Daily estimated counts":"Official sampled area"}</span>}<span>Zoom using + / −</span></div>
+      <label className="map-filter">Map layer<select value={mapMode} onChange={e=>{setMapMode(e.target.value as "observed"|"forecast"|"coverage");setSelected("all");setMapHour(null)}}><option value="coverage">Global data coverage</option><option value="observed">Published observations</option><option value="forecast">H3 aggregate estimates</option></select></label>
+      {mapMode==="forecast"&&<label className="map-filter">Forecast interval<select value={mapHour===null?"daily":String(mapHour)} onChange={e=>setMapHour(e.target.value==="daily"?null:Number(e.target.value))}><option value="daily">Daily total</option>{Array.from({length:24},(_,h)=><option key={h} value={h}>{String(h).padStart(2,"0")}:00 local hour</option>)}</select></label>}
+      <div className="observed-map-frame"><Suspense fallback={<p>Loading map…</p>}><ObservedMap data={mapData} selected={selected} forecast={mapMode==="forecast"} forecastHour={mapHour} coverage={mapMode==="coverage"} country={country} countryStatus={countryStatus} onCountry={changeCountry} point={point} places={places} /></Suspense></div>
+      <div className="map-legend">{mapMode==="coverage"?<><span><i style={{background:"#24af9c"}}/>Annual estimate</span><span><i style={{background:"#6791d1"}}/>History</span><span><i style={{background:"#af8b65"}}/>Retained</span><span><i style={{background:"#43586b"}}/>Unverified / not loaded</span></>:<span><i />{mapMode==="forecast"?"Estimated aggregate counts":"Official sampled area"}</span>}<span>Zoom using + / −</span></div>
       {mapMode==="coverage"&&<CoverageExplorer country={country} onCountry={changeCountry} onPlace={setPoint} onPlaces={setPlaces}/>}
-      {mapMode==="forecast" && <p className="monitor-meta">Daily estimated provider counts for eligible resolution-8 cells only. No exact event or individual prediction. {readError(reads["global-hourly"])}</p>}
+      {mapMode==="forecast" && <p className="monitor-meta">Estimated provider counts for eligible resolution-8 cells only. Hourly selections show only cells with separately benchmarked hourly schedules; missing cells remain unknown. No exact event or individual prediction. {readError(reads["global-hourly"])}</p>}
       {mapMode==="observed" && (atlas ? <>
         <p className="text-sm text-slate-300 mt-2">{readError(reads.observed)} · collected {shortDate(atlas.fetched_at)} UTC · up to {atlas.row_limit.toLocaleString()} rows per source over {atlas.window_days} days</p>
 
@@ -231,6 +237,7 @@ export default function ForecastMonitor({ adminToken }: { adminToken: string }) 
       <CalculationChart series={active} />
     </div>
     <aside className="command-right">
+      <section className={card}><h2>Durable D1 synchronization</h2><p className="monitor-meta">{d1Status?"D1 receipt: "+stateName(d1Status.state):"Not verified"+(d1Error?" ("+d1Error+")":"")}</p>{Object.entries(d1Status?.cities||{}).map(([city,v])=><p key={city} className="monitor-meta">{city} · {stateName(v.state)} · {v.target||"No target"}</p>)}<button className={btn} onClick={()=>void loadD1()}>Verify saved receipts</button></section>
       <section className={card}><h2>Regional official reports</h2><label className="map-filter">Regional dataset<select value={regional} onChange={e=>{setRegional(e.target.value as RegionalKey|"");setAnalysisKey("")}}><option value="">Choose a report</option>{REGIONAL_VIEWS.map(v=><option value={v} key={v}>{v.replace("regional-","").replaceAll("-"," ")}</option>)}</select></label>{regional&&<><p className="monitor-meta">{regionalLoading?"Loading regional report…":readError(reads[regional])} · only selected report is loaded; annual geographic levels overlap.</p><button className={btn} onClick={()=>void loadRegional(regional)} disabled={regionalLoading}>Read regional report</button></>}</section>
       <ForecastList series={series} selected={active?.key || ""} onSelect={selectSeries} country={country} onCountry={changeCountry} />
       <ComparisonPanel series={active} />
