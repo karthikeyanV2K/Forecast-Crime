@@ -1,7 +1,7 @@
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis, ReferenceLine, Legend } from "recharts";
 
-export type ChartRow={label:string;expected?:number|null;observed?:number|null;error?:number|null;value?:number|null};
-const colors={expected:"#63c5ff",observed:"#5ae0ae",error:"#f6bd72",value:"#a9a5ff"} as const;
+export type ChartRow={label:string;expected?:number|null;observed?:number|null;error?:number|null;value?:number|null;lower?:number|null;upper?:number|null};
+const colors={expected:"#63c5ff",observed:"#5ae0ae",error:"#f6bd72",value:"#a9a5ff",lower:"#a9a5ff",upper:"#f6bd72"} as const;
 type Field=keyof typeof colors;
 export type ChartField={key:Field;name:string};
 export const validNumber=(value:unknown):value is number=>typeof value==="number"&&Number.isFinite(value);

@@ -10,10 +10,11 @@ from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 import json
 from forecast_learning import scores
+from forecast_intervals import band, CALIBRATION_DAYS
 import colombia_daily
 import toronto_daily
 
-MODEL = "weekday-count-adaptive-v2"
+MODEL = "weekday-count-adaptive-v3"
 LAG = 14
 TRAIN = 84
 HOLDOUT = 28
@@ -104,7 +105,8 @@ def fit(rows, target, lag=LAG):
                       "bias":max(0,raw+bias),
                       "recent_weekday":recent_weekday_mean(train,day)}))
         errors.append(observed-raw)
-    holdout = replay[-HOLDOUT:]
+    calibration = replay[-CALIBRATION_DAYS:] if len(replay)>=HOLDOUT+CALIBRATION_DAYS+gap else []
+    holdout = replay[-HOLDOUT-CALIBRATION_DAYS-gap:-CALIBRATION_DAYS-gap] if calibration else replay[-HOLDOUT:]
     selection, gate = holdout[:HOLDOUT//2], holdout[HOLDOUT//2:]
     def mae(records, model):
         return mean(abs(a-p[model]) for _,a,p in records)
@@ -118,12 +120,14 @@ def fit(rows, target, lag=LAG):
                 "recent_weekday":recent_weekday_mean(train,target)}[chosen]
     comparisons = [{"target":day.isoformat(),"expected":round(p[chosen],2),
                     "observed":a,"error":round(a-p[chosen],2)} for day,a,p in gate]
+    interval=band([abs(a-p[chosen]) for _,a,p in calibration],"daily_abs_residual")
     return {"model":MODEL,"selected_model":chosen,"candidate_model":candidate,
             "raw_expected":round(raw,2),"correction":round(expected-raw,2),
             "expected":round(expected,2),"training_days":TRAIN,
             "backtest_days":len(gate),"selection_days":len(selection),
             "baseline_mae":round(baseline_mae,2),"candidate_mae":round(candidate_mae,2),
             "recent_backtest":comparisons,
+            **({"interval":interval} if interval else {}),
             "comparison_kind":"lag-matched retrospective selection and promotion gate; actual revision vintages not verified; prospective scoring separate"}
 
 def update_source(key, previous, now, fetch=fetch_counts):
@@ -133,7 +137,7 @@ def update_source(key, previous, now, fetch=fetch_counts):
     colombian=key in colombia_daily.MUNICIPALITIES
     lag=colombia_daily.LAG if colombian else toronto_daily.LAG if key=="toronto" else LAG
     gap=lag+1
-    window=max(WINDOW,TRAIN+gap+HOLDOUT+14)
+    window=max(WINDOW,TRAIN+2*gap+HOLDOUT+CALIBRATION_DAYS+14)
     ledger_size=lag+90 if lag>LAG else 90
     end = today - timedelta(days=lag)
     start = end - timedelta(days=window)
@@ -153,6 +157,10 @@ def update_source(key, previous, now, fetch=fetch_counts):
         required = [end-timedelta(days=n) for n in range(TRAIN+gap+HOLDOUT,0,-1)]
         if any(d not in counts for d in required):
             raise ValueError("missing daily periods")
+        extra=[required[0]-timedelta(days=n) for n in range(CALIBRATION_DAYS+gap,0,-1)]
+        # If older calibration data is absent, keep the previous point model;
+        # do not fabricate a band or withhold an otherwise eligible forecast.
+        if all(d in counts for d in extra):required=extra+required
         rows = [(d,counts[d]) for d in required]
         result = fit(rows,target,lag=lag)
         # Retain every previous issuance in immutable D1 snapshots; carry the
@@ -166,7 +174,8 @@ def update_source(key, previous, now, fetch=fetch_counts):
         if not any(i["target"]==target.isoformat() for i in issued):
             issued.append({"target":target.isoformat(),"expected":result["expected"],
                            "raw_expected":result["raw_expected"],"correction":result["correction"],
-                           "issued_at":now.isoformat(),"model":MODEL,"selected_model":result["selected_model"],"observed":None,"error":None})
+                           "issued_at":now.isoformat(),"model":MODEL,"selected_model":result["selected_model"],"observed":None,"error":None,
+                           **({"interval":result["interval"]} if "interval" in result else {})})
         current = next(i for i in issued if i["target"]==target.isoformat())
         return {**base,"state":"forecast_available","through":required[-1].isoformat(),
                 "trained_at":now.isoformat(),"target":target.isoformat(),"forecast":current,

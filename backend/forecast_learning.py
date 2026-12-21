@@ -13,6 +13,7 @@ def scores(issued, daily=False, minimum_days=14):
     """
     pairs, baseline_pairs, days = [], [], set()
     pending = 0
+    interval_matched = interval_covered = interval_days = interval_days_covered = 0
     seen = set()
     for row in issued:
         day = row.get("target" if daily else "day")
@@ -28,18 +29,34 @@ def scores(issued, daily=False, minimum_days=14):
         if not isinstance(observed, list) or len(observed) != len(expected):
             pending += len(expected)
             continue
+        interval = row.get("interval")
+        radius = interval.get("radius") if isinstance(interval, dict) and interval.get("nominal_coverage") == .9 else None
+        covered = matched = 0
         for i, (p, a) in enumerate(zip(expected, observed)):
             if not count(p) or not count(a):
                 pending += 1
                 continue
             days.add(day)
             pairs.append((p, a))
+            if count(radius):
+                matched += 1
+                covered += int(max(0, p-radius) <= a <= p+radius)
             if isinstance(base, list) and len(base) == len(expected) and count(base[i]):
                 baseline_pairs.append((p, a, base[i]))
+        interval_matched += matched
+        interval_covered += covered
+        if matched == len(expected):
+            interval_days += 1
+            interval_days_covered += int(covered == matched)
     result = {"state": "insufficient_evidence", "matched_periods": len(pairs),
               "matched_days": len(days), "pending_periods": pending,
               "paired_baseline_periods": len(baseline_pairs),
               "comparison_kind": "prospective issued forecasts vs later provider records; counts may be revised"}
+    if interval_matched:
+        result.update(interval_matched_periods=interval_matched, interval_covered_periods=interval_covered,
+                      interval_coverage=round(interval_covered/interval_matched,4),
+                      interval_matched_days=interval_days, interval_covered_days=interval_days_covered,
+                      interval_day_coverage=round(interval_days_covered/interval_days,4) if interval_days else None)
     if pairs:
         errors = [a-p for p,a in pairs]
         # A zero expectation has infinite Poisson deviance for positive actuals.
