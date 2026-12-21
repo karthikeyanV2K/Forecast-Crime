@@ -110,9 +110,10 @@ def test_mutations_fail_closed(monkeypatch):
     assert anonymous.get("/api/health").status_code == 200
     assert anonymous.get("/api/alerts").status_code == 401
     assert db.latest_run_id() is None
-    assert anonymous.post("/api/incidents/clear").status_code == 401
+    assert anonymous.post("/api/incidents/clear").status_code == 405
     assert anonymous.post("/api/forecast", json={}, headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert db.count_incidents() == 1
     monkeypatch.delenv("FORECAST_ADMIN_TOKEN")
-    assert client.post("/api/incidents/clear").status_code == 503
+    assert client.post("/api/incidents/clear").status_code == 405
+    assert client.post("/api/forecast", json={}).status_code == 503
     assert db.count_incidents() == 1

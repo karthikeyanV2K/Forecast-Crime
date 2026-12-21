@@ -13,7 +13,8 @@ from zoneinfo import ZoneInfo
 import json
 import math
 import h3
-from forecast_learning import scores
+from forecast_learning import scores, cell_scores, count
+from forecast_intervals import issued_hourly_band
 
 LAG = 14
 DAYS = 84
@@ -25,6 +26,8 @@ MIN_CELL_RECORDS = 30
 MAX_CELLS = 100
 MAX_HOURLY_CELLS = 12
 MIN_HOURLY_RECORDS = 120
+CITY_LEDGER_DAYS = 64
+CELL_LEDGER_DAYS = 32
 MODEL = "lagged-weekday-hour-count-v2"
 # Local floating occurrence timestamps; source-specific record units.
 SOURCES = {
@@ -98,7 +101,9 @@ def aggregate(key,rows,start,end):
     _,_,zone,_,_,_,stamp,clock,lat,lon=SOURCES[key]
     z=ZoneInfo(zone)
     hours=defaultdict(Counter); cells=defaultdict(Counter); cell_hours=defaultdict(Counter); valid=0; geocoded=0
+    incomplete_time_days=set(); unknown_time_day=False
     for row in rows:
+        raw=None
         try:
             raw=row[stamp]
             if clock:
@@ -114,6 +119,14 @@ def aggregate(key,rows,start,end):
             if t.tzinfo is not None: raise ValueError("unexpected timezone")
             if not start<=t.date()<end: raise ValueError("out of window")
         except (ValueError,TypeError,KeyError):
+            # A known occurrence day with a missing/invalid hour is incomplete;
+            # an invalid date cannot be localized, so no day can be reconciled.
+            try:
+                candidate=date.fromisoformat(raw[:10])
+                if not start<=candidate<end: raise ValueError("out of window")
+                incomplete_time_days.add(candidate)
+            except (ValueError,TypeError):
+                unknown_time_day=True
             continue
         valid+=1; hours[t.date()][t.hour]+=1
         try:
@@ -129,7 +142,8 @@ def aggregate(key,rows,start,end):
     # An all-missing day is unknown, not zero. Require every day and 99% valid time.
     if not rows or valid/len(rows)<.99 or sum(hours[d][0] for d in days)/valid>.95 or any(not hours[d] for d in days): raise ValueError("incomplete timestamps or days")
     regular=[d for d in days if regular_day(d,z)]
-    return regular,hours,cells,cell_hours,valid,geocoded
+    reconciled=set() if unknown_time_day else set(regular)-incomplete_time_days
+    return regular,hours,cells,cell_hours,valid,geocoded,reconciled
 
 def predict(train,target,vector):
     same=[d for d in train if d.weekday()==target.weekday()]
@@ -161,7 +175,7 @@ def source(key,prior,now,fetch=download):
     try:
         if not regular_day(target,z): raise ValueError("DST transition target")
         rows=fetch(key,start,end)
-        days,hours,cells,cell_hours,valid,geo=aggregate(key,rows,start,end)
+        days,hours,cells,cell_hours,valid,geo,reconciled=aggregate(key,rows,start,end)
         v=lambda d:[hours[d][h] for h in range(24)]
         schedule,b,c,selected,replay=fit(days,target,v)
         # One immutable 24-hour issuance per target day. Prior target values are
@@ -169,12 +183,19 @@ def source(key,prior,now,fetch=download):
         issued=[dict(item) for item in prior.get("issued_days",[])]
         for item in issued:
             d=date.fromisoformat(item["day"])
-            if d in days: item["observed"]=v(d)
+            if d in reconciled: item.update(observed=v(d),observed_complete=True)
         if not any(i["day"]==target.isoformat() for i in issued):
+            interval=issued_hourly_band(issued,MODEL,end-timedelta(days=1),z)
             issued.append({"day":target.isoformat(),"expected":schedule,"issued_at":now.isoformat(),
                            "baseline":[round(mean(n),3) for n in zip(*(v(d) for d in days[-TRAIN:]))],
-                           "model":MODEL,"selected":"weekday" if selected else "mean"})
+                           "model":MODEL,"selected":"weekday" if selected else "mean",
+                           **({"interval":interval} if interval else {})})
         current=next(i for i in issued if i["day"]==target.isoformat())
+        ref=current.get("baseline")
+        baseline_metadata={}
+        if isinstance(ref,list) and len(ref)==24 and count(ref[0]):
+            baseline_metadata={"raw_expected":ref[0],
+                               "correction":round(current["expected"][0]-ref[0],3)}
         # H3 selected only on data before holdout and publication lag.
         selection_days=days[:-TEST-LAG-1]; totals=Counter()
         for d in selection_days:totals.update(cells[d])
@@ -186,19 +207,25 @@ def source(key,prior,now,fetch=download):
                 vector=lambda d:[cells[d][cell]]
                 p,hb,hc,chosen,_=fit(days,target,vector)
                 hexes[cell]={"expected":p[0],"baseline_mae":hb,"candidate_mae":hc,"training_records":n,
-                             "selected":"weekday" if chosen else "mean"}
+                             "selected":"weekday" if chosen else "mean",
+                             "baseline":round(mean(cells[d][cell] for d in days[-TRAIN:]),3)}
         previous_hex=[dict(i) for i in prior.get("h3_issued",[])]
         for item in previous_hex:
             d=date.fromisoformat(item["day"])
-            if d in days and sum(cells[d].values()) == sum(hours[d].values()):
+            if d in reconciled and sum(cells[d].values()) == sum(hours[d].values()):
                 item["observed"]={cell:cells[d][cell] for cell in item["expected"]}
         if hexes and not any(i["day"]==target.isoformat() for i in previous_hex):
             previous_hex.append({"day":target.isoformat(),"expected":{cell:m["expected"] for cell,m in hexes.items()},
+                                 "baseline":{cell:m["baseline"] for cell,m in hexes.items()},
                                  "issued_at":now.isoformat()})
-        previous_hex=previous_hex[-32:]
+        previous_hex=previous_hex[-CELL_LEDGER_DAYS:]
         current_hex=next((i for i in previous_hex if i["day"]==target.isoformat()),None)
         # Only current, trained cells; old issued values never change.
         if current_hex:
+            prior_cells=prior.get("h3",{}).get("cells",{}) if prior.get("h3",{}).get("target")==target.isoformat() else {}
+            if current_hex["issued_at"] != now.isoformat():
+                # Metadata must describe the frozen forecast, not a retrain on a retry.
+                hexes={cell:prior_cells.get(cell,{}) for cell in current_hex["expected"]}
             hexes={cell:{**hexes.get(cell,{}),"expected":p,"boundary":h3.cell_to_boundary(cell),"center":h3.cell_to_latlng(cell)} for cell,p in current_hex["expected"].items()}
         else:hexes={}
         # Separately benchmark aggregate cell/hour counts; daily cell totals
@@ -209,15 +236,17 @@ def source(key,prior,now,fetch=download):
                 continue
             cv=lambda d:[cell_hours[d][(cell,h)] for h in range(24)]
             p,hb,hc,chosen,_=fit(days,target,cv)
-            cell_schedules[cell]={"expected":p,"baseline_mae":hb,"candidate_mae":hc,"selected":"weekday" if chosen else "mean"}
+            cell_schedules[cell]={"expected":p,"baseline_mae":hb,"candidate_mae":hc,"selected":"weekday" if chosen else "mean",
+                                  "baseline":[round(mean(n),3) for n in zip(*(cv(d) for d in days[-TRAIN:]))]}
         hourly_hex=[dict(i) for i in prior.get("h3_hourly_issued",[])]
         for item in hourly_hex:
             d=date.fromisoformat(item["day"])
-            if d in days and sum(cells[d].values()) == sum(hours[d].values()):
+            if d in reconciled and sum(cells[d].values()) == sum(hours[d].values()):
                 item["observed"]={cell:[cell_hours[d][(cell,h)] for h in range(24)] for cell in item["expected"]}
         if cell_schedules and not any(i["day"]==target.isoformat() for i in hourly_hex):
-            hourly_hex.append({"day":target.isoformat(),"expected":{cell:m["expected"] for cell,m in cell_schedules.items()},"issued_at":now.isoformat()})
-        hourly_hex=hourly_hex[-32:]
+            hourly_hex.append({"day":target.isoformat(),"expected":{cell:m["expected"] for cell,m in cell_schedules.items()},
+                               "baseline":{cell:m["baseline"] for cell,m in cell_schedules.items()},"issued_at":now.isoformat()})
+        hourly_hex=hourly_hex[-CELL_LEDGER_DAYS:]
         current_hourly=next((i for i in hourly_hex if i["day"]==target.isoformat()),None)
         if current_hourly:
             for cell,values in current_hourly["expected"].items():
@@ -233,16 +262,19 @@ def source(key,prior,now,fetch=download):
         for t,p,bp,a in replay:
             backtest.extend({"target":f'{t.isoformat()}T{h:02d}:00:00',"expected":round((p if selected else bp)[h],3),"observed":a[h]} for h in range(24))
         return {**base,"state":"forecast_available","trained_at":now.isoformat(),"through":days[-1].isoformat(),
-                "source_rows":len(rows),"valid_time_rows":valid,"geocoded_rows":geo,"forecast_day":current,
-                "forecast":{"target":target.isoformat()+"T00:00:00","expected":current["expected"][0],"observed":None},
-                "issued_days":issued[-32:],"issued":history[-48:],
+                "source_rows":len(rows),"valid_time_rows":valid,"geocoded_rows":geo,"reconciled_time_days":len(reconciled),"forecast_day":current,
+                "forecast":{"target":target.isoformat()+"T00:00:00","expected":current["expected"][0],"observed":None,
+                            **({"interval":current["interval"]} if "interval" in current else {})},
+                "issued_days":issued[-CITY_LEDGER_DAYS:],"issued":history[-48:],
                 "metrics":{"model":MODEL,"training_days":TRAIN,"backtest_days":TEST,"baseline_mae":b,"candidate_mae":c,
-                           "recent_backtest":backtest[-24:],"raw_expected":round(mean(v(d)[0] for d in days[-TRAIN:]),3),"correction":round(current["expected"][0]-mean(v(d)[0] for d in days[-TRAIN:]),3),
-                           "expected":current["expected"][0],"comparison_kind":"lag-matched retrospective model selection; independent prospective scoring pending; publication vintages unavailable"},
+                           "recent_backtest":backtest[-24:],**baseline_metadata,
+                           "expected":current["expected"][0],"comparison_kind":"lag-matched retrospective model selection; independent prospective scoring reported separately; publication vintages unavailable"},
                 "h3":{"resolution":8,"frequency":"day","target":target.isoformat(),"state":"forecast_available" if hexes else "insufficient_geocoded_history",
                       "cells":hexes,"coverage":"selected geocoded provider records only; scoring requires all records geocoded on the target day; no individual or exact-location forecast"},
                 "h3_issued":previous_hex,"h3_hourly_issued":hourly_hex,
-                "prospective":scores(issued[-32:])}
+                "prospective":scores(issued[-CITY_LEDGER_DAYS:]),
+                "h3_prospective":cell_scores(previous_hex),
+                "h3_hourly_prospective":cell_scores(hourly_hex,hourly=True)}
     except (ValueError,KeyError,TypeError,OSError,TimeoutError):
         return {**base,**prior,"state":"retained_after_error" if prior.get("forecast") else "insufficient_or_unavailable",
                 "reason":"Official source incomplete, stale, over budget, or unavailable; no new issue"}

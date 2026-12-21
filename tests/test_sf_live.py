@@ -27,7 +27,7 @@ def test_refresh_freezes_forecast_and_rejects_stale(tmp_path, monkeypatch):
     series = pd.Series(10, index=idx)
     monkeypatch.setattr(sf, "STORE", tmp_path)
     monkeypatch.setattr(sf, "local_now", lambda: now)
-    monkeypatch.setattr(sf, "history", lambda day: (series, series))
+    monkeypatch.setattr(sf, "history", lambda day, *_: (series, series))
     monkeypatch.setattr(sf, "hourly_counts", lambda *_: (series, now - sf.H/3))
     sf.refresh()
     series.iloc[:] = 20

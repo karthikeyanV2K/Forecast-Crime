@@ -16,6 +16,7 @@ export default function CoverageExplorer({country,onCountry,onPlace,onPlaces}:{c
   const [failure,setFailure]=useState<{key:string;message:string}>();
   const [audit,setAudit]=useState<Audit>();
   const [auditError,setAuditError]=useState("");
+  const [retry,setRetry]=useState(0);
   const [subdivision,setSubdivision]=useState("");
   const requestKey=JSON.stringify([country,query.trim(),offset]);
   const catalog=result?.key===requestKey?result.data:undefined;
@@ -24,9 +25,12 @@ export default function CoverageExplorer({country,onCountry,onPlace,onPlaces}:{c
   useEffect(()=>{setQuery("");setOffset(0);setSubdivision("");onPlace(undefined)},[country]); // selection reset, not a network fallback
   useEffect(()=>{
     const controller=new AbortController();
+    let timedOut=false;
+    let deadline:number|undefined;
     onPlaces([]);
     const timer=window.setTimeout(async()=>{
       setPendingKey(requestKey);setFailure(undefined);
+      deadline=window.setTimeout(()=>{timedOut=true;controller.abort()},25_000);
       try{
         const params=new URLSearchParams({offset:String(offset),limit:"60"});
         if(country)params.set("country",country);
@@ -38,11 +42,11 @@ export default function CoverageExplorer({country,onCountry,onPlace,onPlaces}:{c
         if(controller.signal.aborted)return;
         if(data.cities.some(c=>c.country_code!==country))throw Error("Catalog country mismatch");
         setResult({key:requestKey,data});onPlaces(data.cities);
-      }catch(e){if(!controller.signal.aborted){setFailure({key:requestKey,message:e instanceof Error?e.message:"Catalog unavailable"});setResult(undefined);onPlaces([])}}
-      finally{if(!controller.signal.aborted)setPendingKey("")}
+      }catch(e){if(!controller.signal.aborted||timedOut){setFailure({key:requestKey,message:e instanceof Error?e.message:"Catalog unavailable"});setResult(undefined);onPlaces([])}}
+      finally{window.clearTimeout(deadline);if(!controller.signal.aborted||timedOut)setPendingKey("")}
     },180);
-    return()=>{window.clearTimeout(timer);controller.abort()};
-  },[country,query,offset,onPlaces,requestKey]);
+    return()=>{window.clearTimeout(timer);window.clearTimeout(deadline);controller.abort()};
+  },[country,query,offset,onPlaces,requestKey,retry]);
   useEffect(()=>{
     let active=true;const controller=new AbortController();
     fetch("/api/hourly/coverage-audit",{signal:controller.signal,cache:"no-store"}).then(async r=>{
@@ -51,7 +55,7 @@ export default function CoverageExplorer({country,onCountry,onPlace,onPlaces}:{c
       if(active)setAudit(d)
     }).catch(e=>{if(active)setAuditError(e instanceof Error?e.message:"Unavailable")});
     return()=>{active=false;controller.abort()};
-  },[]);
+  },[retry]);
   const row=catalog?.countries.find(c=>c.code===country);
   const sub=catalog?.subdivisions.find(c=>c.code===subdivision);
   const cities=catalog?.cities||[];
@@ -59,7 +63,7 @@ export default function CoverageExplorer({country,onCountry,onPlace,onPlaces}:{c
     <label className="map-filter">Country / territory<select value={country} onChange={e=>onCountry(e.target.value)}><option value="">All countries and territories</option>{knownCountries.map(c=><option key={c.code} value={c.code}>{c.name}</option>)}</select></label>
     {catalog&&<p className="monitor-meta">{catalog.country_count?.toLocaleString()} countries / territories · {catalog.subdivision_count?.toLocaleString()} subdivisions · {catalog.city_count?.toLocaleString()} gazetteer places. Geographic inventory, not forecast coverage.</p>}
     {loading&&<p className="monitor-meta" role="status">Loading geographic inventory…</p>}
-    {error&&<p className="monitor-warning">Geographic catalog unavailable ({error}). Country selector is still usable; unsupported coverage remains unknown.</p>}
+    {error&&<><p className="monitor-warning">Geographic catalog unavailable ({error}). Country selector is still usable; unsupported coverage remains unknown.</p><button className="monitor-button" onClick={()=>setRetry(v=>v+1)}>Retry saved catalog</button></>}
     {country&&<>
       <p className="monitor-meta">{nameFor(country)} · {row?.coverage_state==="connector_configured"?"Source connector configured; check saved report status separately.":"No verified local coverage inferred from the geographic catalog."}</p>
       {!!catalog?.subdivisions.length&&<label className="map-filter">State / region<select value={subdivision} onChange={e=>setSubdivision(e.target.value)}><option value="">All subdivisions</option>{catalog.subdivisions.map(r=><option key={r.code} value={r.code}>{r.name} ({r.kind})</option>)}</select></label>}
@@ -71,9 +75,9 @@ export default function CoverageExplorer({country,onCountry,onPlace,onPlaces}:{c
       {subdivision&&<p className="monitor-meta">Subdivision filter applies only to this page of country results; other pages may contain more places.</p>}</div>
       <div className="coverage-pages"><button className="monitor-button" disabled={offset<=0||loading} onClick={()=>setOffset(Math.max(0,offset-60))}>Previous</button><button className="monitor-button" disabled={catalog?.city_page?.next_offset==null||loading} onClick={()=>setOffset(catalog?.city_page?.next_offset??0)}>Next places</button></div>
     </>}
-    <details className="coverage-audit" open><summary className="monitor-summary">Saved coverage audit</summary>
+    <details className="coverage-audit"><summary className="monitor-summary">Saved coverage audit</summary>
       {!audit?<p className="monitor-meta">Audit unavailable{auditError?" ("+auditError+")":""}. No totals inferred.</p>:<><p className="monitor-meta">{audit.disclaimer}</p>{audit.views.map(v=><div className="audit-row" key={v.view}><strong>{v.view}</strong><span>{v.state.replaceAll("_"," ")}{v.published_at?" · "+v.published_at:""}</span>{v.summary&&<small>{v.summary.total.toLocaleString()} {v.summary.unit} · {v.summary.forecast_available} estimates · {v.summary.historical_only} historical only · {v.summary.retained} retained · {v.summary.withheld} withheld{v.summary.h3_forecast_cells!=null?" · "+v.summary.h3_forecast_cells+" daily H3 cells":""}{v.summary.h3_hourly_cells!=null?" · "+v.summary.h3_hourly_cells+" hourly H3 cells":""}</small>}</div>)}</>}
-    </details>
+    <button className="monitor-button" onClick={()=>setRetry(v=>v+1)}>Read updated coverage audit</button></details>
     <p className="monitor-meta">Source: <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames · CC BY 4.0</a> and ISO-3166. Catalog and model coverage are separate.</p>
   </section>
 }

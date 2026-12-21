@@ -88,10 +88,12 @@ def test_news_verification_preserves_bounds_and_distinguishes_related_articles(c
     assert row["verified"] is False
 
 
-def test_writes_still_require_admin_token(client):
-    assert client.post("/api/incidents/clear", headers={"Authorization": ""}).status_code == 401
-    assert client.post("/api/incidents/clear",
-                       headers={"Authorization": "Bearer " + TOKEN}).status_code == 200
+def test_manual_writes_are_disabled_even_for_admin(client):
+    # Manual injection/clear was intentionally disabled in the read-only dashboard.
+    for path in ("/api/incidents/clear", "/api/incidents/add", "/api/incidents/upload"):
+        assert client.post(path, headers={"Authorization": ""}).status_code == 405
+        assert client.post(path, headers={"Authorization": "Bearer " + TOKEN}).status_code == 405
+    assert client.post("/api/forecast", headers={"Authorization": ""}, json={}).status_code == 401
 
 
 def test_private_workspace_reads_are_denied_anonymously(client):

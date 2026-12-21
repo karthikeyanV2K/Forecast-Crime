@@ -603,8 +603,21 @@ def storage_maintenance():
 @app.get("/api/hourly/refresh-status")
 def manual_hourly_status():
     import d1_storage
-    # Status only; no stored token, upstream details or request objects.
-    return d1_storage.job_status()
+    # A sleeping instance loses its process state; recover the last public
+    # receipt from the authenticated storage API without starting a job.
+    status = d1_storage.job_status()
+    if status.get("state") == "idle":
+        try:
+            saved = d1_storage.Storage().job_status()
+            if saved:
+                if (saved.get("state") == "running" and
+                        datetime.now(timezone.utc) - datetime.fromisoformat(saved["started_at"])
+                        > timedelta(minutes=20)):
+                    saved["state"] = "interrupted"
+                return saved
+        except (d1_storage.StorageError, KeyError, ValueError, TypeError):
+            pass
+    return status
 
 
 @app.get("/api/world-coverage")
@@ -623,22 +636,26 @@ def world_coverage_catalog(country: str | None = Query(None, min_length=2, max_l
 @app.get("/api/hourly/{view}")
 def hourly_results(view: str):
     from hourly import ROOT
-    if view == "sf":
-        path = ROOT / "sf" / "latest.json"
+    import d1_storage
+    if view not in d1_storage.PATHS:
+        return JSONResponse({"error": "Unknown hourly view"}, status_code=404)
+    # The public Worker normally serves D1 itself. Direct Render reads also
+    # use verified D1 snapshots so a cold filesystem is never a reason to
+    # recalculate. No new public endpoint or storage credential is exposed.
+    try:
+        data = d1_storage.Storage().snapshot(view)
+    except d1_storage.StorageError:
+        data = None
+    if data is None:
+        path = ROOT / d1_storage.PATHS[view]
         if not path.exists():
-            return JSONResponse({"error": "DataSF unavailable"}, status_code=503)
+            return JSONResponse({"error": "No saved forecast available"}, status_code=503)
         data = json.loads(path.read_text())
+    if view == "sf":
         now = pd.Timestamp.now(data["timezone"]).tz_localize(None)
         data["stale"] = now - pd.Timestamp(data["latest_dispatch"]) > pd.Timedelta(minutes=45)
         data["expired"] = now >= pd.Timestamp(data["forecast"]["target"])
-        return data
-    if view not in ("latest", "verified", "backtest", "issued", "headlines", "regions", "observed", "global", "national-homicide", "national-violent", "national-property", "national-corruption", "national-trafficking", "national-environment", "national-rate", "national-index", "global-hourly", *REGIONAL_VIEWS):
-        return JSONResponse({"error": "Unknown hourly view"}, status_code=404)
-    path = ROOT / (view + ".json")
-    if not path.exists():
-        return JSONResponse({"error": "Run python backend/hourly.py first"}, status_code=503)
-    data = json.loads(path.read_text())
-    if view == "latest":
+    elif view == "latest":
         data["expired"] = pd.Timestamp.now("America/Chicago").tz_localize(None) >= pd.Timestamp(data["target_hour"])
     return data
 

@@ -114,8 +114,36 @@ class Storage:
             raise StorageError("Invalid retention acknowledgement")
         return result
 
+    def job_status(self):
+        response = self.request("GET", "/api/storage/job-status")
+        value = response.get("status")
+        return value if isinstance(value, dict) else {}
+
+    def source_cache(self, city):
+        if city not in FOLDERS:
+            raise StorageError("Unsupported source cache")
+        response = self.request("GET", "/api/storage/cache?" + urlencode({"city": city}))
+        row = response.get("cache")
+        if row is None:
+            return None
+        try:
+            if hashlib.sha256(row["payload"].encode()).hexdigest() != row["sha256"]:
+                raise ValueError()
+            envelope = json.loads(row["payload"])
+            if envelope["version"] != 1 or not isinstance(envelope["value"], dict):
+                raise ValueError()
+            return envelope["value"]
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise StorageError("Source cache integrity check failed") from None
+
+    def save_source_cache(self, city, value):
+        if city not in FOLDERS:
+            raise StorageError("Unsupported source cache")
+        self.request("POST", "/api/storage/cache?" + urlencode({"city": city}),
+                     {"version": 1, "generated_at": datetime.now(timezone.utc).isoformat(), "value": value})
+
     def snapshot(self, view):
-        if view not in {"headlines", "regions", "observed", "backtest", "global", "national-index", "global-hourly", *NATIONAL_VIEWS, *REGIONAL_VIEWS}:
+        if view not in PATHS:
             raise StorageError("Unsupported atlas view")
         response = self.request("GET", "/api/storage/view?" + urlencode({"view": view}))
         if "snapshot" not in response:
@@ -127,11 +155,19 @@ class Storage:
             if hashlib.sha256(row["payload"].encode()).hexdigest() != row["sha256"]:
                 raise ValueError()
             value = json.loads(row["payload"])
-            if not isinstance(value, dict):
+            if not isinstance(value, list if view in ("issued", "verified") else dict):
                 raise ValueError()
             return value
         except (KeyError, ValueError, TypeError, AttributeError):
             raise StorageError("Snapshot integrity check failed") from None
+
+    def archive_state(self, city, since=""):
+        response = self.request("GET", "/api/storage/archive-state?" + urlencode({"city": city, "since": since}))
+        count, last = response.get("count"), response.get("last")
+        if type(count) is not int or count < 0 or (count == 0 and last is not None) or (
+                count > 0 and (not isinstance(last, str) or not KEY.fullmatch(last) or last < since)):
+            raise StorageError("Invalid archive state")
+        return count, last
 
     def archive(self, city, since=""):
         after = ""
@@ -178,23 +214,67 @@ def entry(city, key, value):
     return {"city": city, "key": key, "value": value}
 
 
+# Process-local acceleration only. A cold process has no trusted cursor and
+# always starts with the authoritative archive. Keys are marked verified only
+# after an entire restore pass succeeds.
+_restored_keys = {}
+_restored_fingerprints = {}
+
+
 def restore(client, city, root=ROOT):
     folder = root / FOLDERS[city]
     folder.mkdir(parents=True, exist_ok=True)
     days = 212 if city == "chicago" else 86
     since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y%m%d") + "-00.json"
-    remote = {}
-    for key, value in client.archive(city, since):
-        path = folder / key
-        if path.exists():
-            if not same(json.loads(path.read_text()), value):
-                raise StorageError("Local and durable issuance conflict; neither replaced")
-        else:
-            # Exclusive creation protects any earlier local forecast.
-            with path.open("x") as f:
-                f.write(json.dumps(value, ensure_ascii=False, allow_nan=False))
-        remote[key] = value
-    return remote
+    token = (city, str(folder.resolve()))
+    known = {key for key in _restored_keys.get(token, set()) if key >= since}
+    def fingerprints(keys):
+        try:
+            return {key: hashlib.sha256((folder / key).read_bytes()).digest() for key in keys}
+        except OSError:
+            return {}
+
+    prior = _restored_fingerprints.get(token, {})
+    if known and fingerprints(known) != {key: prior.get(key) for key in known}:
+        known = set()
+
+    def remember(keys):
+        _restored_keys[token] = keys
+        _restored_fingerprints[token] = fingerprints(keys)
+        return keys
+
+    def read(from_key, keys):
+        for key, value in client.archive(city, from_key):
+            path = folder / key
+            if path.exists():
+                if not same(json.loads(path.read_text()), value):
+                    raise StorageError("Local and durable issuance conflict; neither replaced")
+            else:
+                # Exclusive creation protects any earlier local forecast.
+                with path.open("x") as f:
+                    f.write(json.dumps(value, ensure_ascii=False, allow_nan=False))
+            keys.add(key)
+        return keys
+
+    state = None
+    try:
+        state = client.archive_state(city, since)
+        if not isinstance(state, tuple) or len(state) != 2:
+            state = None
+    except StorageError:
+        # Earlier Worker deployment: fall back to the complete restore path.
+        pass
+    if known and state is not None:
+        if state == (len(known), max(known)):
+            return remember(known)
+        if state[1] and state[1] >= max(known) and state[0] >= len(known):
+            candidate = read(max(known), set(known))
+            # The count check detects late imports at old keys. Those require
+            # a full scan, rather than silently omitted scoring evidence.
+            if (len(candidate), max(candidate)) == state:
+                return remember(candidate)
+    remote = read(since, set())
+    return remember(remote)
 
 
 def publish_archives(client, items):
@@ -230,14 +310,30 @@ def refresh_city(client, city, root=ROOT):
         if path.name not in remote:
             pending.append(entry(city, path.name, value))
     publish_archives(client, pending)
+    try:
+        source_cache = client.source_cache(city)
+    except StorageError:
+        source_cache = None
+
+    def cache_saved(value):
+        # Aggregate caches are an optimization, never authoritative issuance
+        # evidence. Old Worker or intermittent cache writes must not block a
+        # forecast that otherwise passed the official source checks.
+        if source_cache == value:
+            return
+        try:
+            client.save_source_cache(city, value)
+        except StorageError:
+            pass
+
     if city == "chicago":
         prior_replay = client.snapshot("backtest")
         if prior_replay is not None:
             hourly.save(root / PATHS["backtest"], prior_replay)
-        hourly.refresh()
+        hourly.refresh(source_cache=source_cache, cache_saved=cache_saved)
         names = ("latest", "verified", "backtest", "issued")
     else:
-        sf_live.refresh()
+        sf_live.refresh(source_cache=source_cache, cache_saved=cache_saved)
         names = ("sf",)
     views = {name: json.loads((root / PATHS[name]).read_text()) for name in names}
     publish_city(client, city, views)
@@ -328,7 +424,7 @@ def scheduled_atlas_view(slot):
     return ATLAS_VIEWS[slot % 24 % len(ATLAS_VIEWS)]
 
 
-def refresh(include_atlas=False, progress=None, scheduled_slot=None):
+def refresh(include_atlas=False, progress=None, scheduled_slot=None, resume=None):
     client = Storage()
     client.init()
     result = {}
@@ -341,7 +437,13 @@ def refresh(include_atlas=False, progress=None, scheduled_slot=None):
         jobs.append((scheduled_atlas_view(scheduled_slot), refresh_atlas))
     elif include_atlas:
         jobs += [(view, refresh_atlas) for view in ATLAS_VIEWS]
+    # A same-slot retry resumes only positively acknowledged sources; new
+    # slots never issue historical hours that already started.
+    result.update({name: "saved_and_verified" for name, _ in jobs
+                   if (resume or {}).get(name) == "saved_and_verified"})
     for name, callback in jobs:
+        if name in result:
+            continue
         if progress:
             progress(name, dict(result))
         try:
@@ -389,26 +491,50 @@ _last_scheduled_slot = None
 
 
 def start_scheduled_job(slot, include_atlas=False):
-    """Coalesce two cron attempts per UTC hour while preserving failed retries."""
+    """Coalesce cron retries across process restarts using durable receipts."""
     global _last_scheduled_slot
     with _schedule_lock:
         if _last_scheduled_slot is not None and slot < _last_scheduled_slot:
             return False
         if slot == _last_scheduled_slot and job_status().get("state") not in ("partial", "failed"):
             return False
-        accepted = start_job(include_atlas, scheduled_slot=slot)
+        local = job_status()
+        resume = local.get("sources", {}) if local.get("slot") == slot and local.get("trigger") == "scheduled" else {}
+        try:
+            durable = Storage().job_status()
+        except StorageError:
+            durable = {}
+        if durable.get("trigger") == "scheduled" and isinstance(durable.get("slot"), int):
+            if durable["slot"] > slot:
+                return False
+            if durable["slot"] == slot:
+                if durable.get("state") == "complete":
+                    return False
+                if durable.get("state") == "running":
+                    try:
+                        age = datetime.now(timezone.utc) - datetime.fromisoformat(durable["started_at"])
+                        if age < timedelta(minutes=20):
+                            # The previous process may still be draining during
+                            # a rolling deploy. Do not start a duplicate job.
+                            return False
+                    except (ValueError, TypeError, KeyError):
+                        return False
+                resume = durable.get("sources") or {}
+        accepted = start_job(include_atlas, scheduled_slot=slot, resume=resume)
         if accepted:
             _last_scheduled_slot = slot
         return accepted
 
 
-def start_job(include_atlas=False, scheduled_slot=None):
+def start_job(include_atlas=False, scheduled_slot=None, resume=None):
     global _status
     status_client = Storage()  # Fail closed if the Render secrets are absent.
     if not _lock.acquire(blocking=False):
         return False
     trigger = {"trigger": "manual"} if scheduled_slot is None else {"trigger": "scheduled", "slot": scheduled_slot}
-    _status = {"state": "running", "started_at": datetime.now(timezone.utc).isoformat(), "sources": {}, **trigger}
+    _status = {"state": "running", "started_at": datetime.now(timezone.utc).isoformat(),
+               "sources": {name: value for name, value in (resume or {}).items()
+                           if value == "saved_and_verified"}, **trigger}
 
     def persist():
         public = {k: v for k, v in _status.items() if k in
@@ -425,19 +551,21 @@ def start_job(include_atlas=False, scheduled_slot=None):
         global _status
         started = _status["started_at"]
         try:
+            persist()
             def progress(name, result):
                 global _status
                 _status = {"state": "running", "started_at": started, "current": name, "sources": result, **trigger}
                 persist()
 
-            result = refresh(include_atlas=include_atlas, progress=progress, scheduled_slot=scheduled_slot)
+            result = refresh(include_atlas=include_atlas, progress=progress, scheduled_slot=scheduled_slot, resume=resume)
             success = all(value == "saved_and_verified" for value in result.values())
             _status = {"state": "complete" if success else "partial" if any(v == "saved_and_verified" for v in result.values()) else "failed",
                        "cities": {k: v for k, v in result.items() if k in FOLDERS}, "sources": result,
                        "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(), **trigger}
         except Exception as exc:
             _status = {"state": "failed", "error": str(exc) if isinstance(exc, StorageError) else type(exc).__name__,
-                       "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(), "sources": {}, **trigger}
+                       "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(),
+                       "sources": dict(_status.get("sources", {})), **trigger}
         finally:
             try:
                 persist()
