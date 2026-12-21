@@ -6,7 +6,7 @@ import { comparison } from "./verificationRows";
 export type Score = { target: string; expected: number; observed: number | null; error?: number | null; correction?: number; raw_expected?: number; issued_at?: string };
 export type DailyModel = { model: string; raw_expected: number; correction: number; expected: number; training_days?: number; backtest_days?: number; training_years?: number; backtest_periods?: number; horizon_years?: number; baseline_mae: number; candidate_mae: number; recent_backtest: Score[]; comparison_kind: string };
 export type Prospective = {state:string; matched_periods:number; matched_days:number; pending_periods:number; paired_baseline_periods:number; mae?:number; rmse?:number; mean_signed_error?:number; poisson_deviance?:number|null; paired_baseline_mae?:number; paired_model_mae?:number; paired_improvement_pct?:number|null};
-export type LocationForecast = { name: string; country: string; frequency?: string; country_code?:string; timezone?: string; state: string; reason?: string; source_url?: string; count_unit?: string; through?: string; trained_at?: string; target?: string; forecast?: Score; metrics?: DailyModel; prospective?:Prospective; issued?: Score[] };
+export type LocationForecast = { name: string; category?:string; region_code?:string; assumed_reporting_lag_days?:number; source_release_frequency?:string; country: string; frequency?: string; country_code?:string; timezone?: string; state: string; reason?: string; source_url?: string; count_unit?: string; through?: string; trained_at?: string; target?: string; forecast?: Score; metrics?: DailyModel; prospective?:Prospective; issued?: Score[] };
 export type GlobalSnapshot = { fetched_at: string; model: string; locations: Record<string, LocationForecast>; disclaimer: string };
 export type NationalSeries = Omit<LocationForecast,"name"> & { country_code: string; territory_code?:string; name?:string; region_code?:string; level?:string; category: string; history: [number,number][] };
 export type NationalSnapshot = { fetched_at:string; report:string; publisher:string; locations:Record<string,NationalSeries>; source_rows:number };
@@ -20,10 +20,10 @@ const errorText = (v?: number | null) => typeof v === "number" && Number.isFinit
 const observed = (r: Score) => typeof r.observed === "number" && Number.isFinite(r.observed);
 export function dailySeries(data?: GlobalSnapshot): Series[] {
   return Object.entries(data?.locations || {}).map(([key, l]) => ({
-    key: "daily:"+key, name:l.name, country:l.country, countryCode:l.country_code, frequency:l.frequency || "unknown",
+    key: "daily:"+key, name:l.name, country:l.country, countryCode:l.country_code, category:l.category, regionCode:l.region_code, frequency:l.frequency || "unknown",
     state:l.state, unit:l.count_unit || "Official records", forecast:l.forecast, history:l.issued || [],
     retrospective:l.metrics?.recent_backtest, model:l.metrics, prospective:l.prospective, trained_at:l.trained_at, through:l.through,
-    url:l.source_url, reason:l.reason
+    url:l.source_url, reason:l.reason, dataNote:l.assumed_reporting_lag_days!==undefined?("Assumed reporting lag: "+l.assumed_reporting_lag_days+" days"+(l.source_release_frequency?" · source release: "+l.source_release_frequency:"")+". Estimated occurrence-date records, not live reports."):undefined
   }));
 }
 export type HourlyLocation = LocationForecast & {forecast_day?:{day:string;expected:number[];issued_at:string}; source_rows?:number; geocoded_rows?:number; h3_hourly_issued?:{day:string;expected:Record<string,number[]>;observed?:Record<string,number[]>;issued_at:string}[]; h3?:{target:string;state:string;cells:Record<string,{expected:number;hourly_expected?:number[];boundary:[number,number][];center:[number,number]}>}};

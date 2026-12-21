@@ -43,7 +43,7 @@ class GlobalDailyTests(unittest.TestCase):
         self.assertEqual(retained["forecast"],first["forecast"])
     def test_global_unknown(self):
         result=g.refresh(now=NOW,fetch=fixture)
-        self.assertEqual(len([x for x in result["locations"].values() if x["state"]=="forecast_available"]),6)
+        self.assertEqual(len([x for x in result["locations"].values() if x["state"]=="forecast_available"]),len(g.SOURCES))
         self.assertEqual(result["locations"]["other"]["state"],"not_covered")
-        self.assertEqual(result["locations"]["toronto"]["state"],"unsupported_daily_feed")
+        self.assertEqual(result["locations"]["toronto"]["state"],"forecast_available")
 if __name__=="__main__": unittest.main()

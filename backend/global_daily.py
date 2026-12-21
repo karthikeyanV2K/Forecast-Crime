@@ -10,6 +10,8 @@ from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 import json
 from forecast_learning import scores
+import colombia_daily
+import toronto_daily
 
 MODEL = "weekday-count-adaptive-v2"
 LAG = 14
@@ -27,10 +29,16 @@ SOURCES = {
     "dallas": ("Dallas", "United States", "America/Chicago", "www.dallasopendata.com", "qv6i-rri7", "date1"),
     "boston": ("Boston", "United States", "America/New_York", "data.boston.gov", "b973d8cb-eeb2-4e7e-99da-c92938efc9c0", "OCCURRED_ON_DATE"),
 }
-CATALOG_ONLY = {"toronto": {"name":"Toronto", "country":"Canada", "state":"unsupported_daily_feed", "reason":"No bounded official daily count connector configured"},
-                "other": {"name":"Other locations", "country":"World", "state":"not_covered", "reason":"No verified official count series connected"}}
+SOURCES.update({key:(name,"Colombia","America/Bogota",colombia_daily.HOST,colombia_daily.DATASET,"fecha_hecho")
+                for key,(name,_) in colombia_daily.MUNICIPALITIES.items()})
+SOURCES["toronto"]=("Toronto","Canada","America/Toronto",toronto_daily.HOST,"CSI_OPEN_DATA","OCC_DOY")
+CATALOG_ONLY = {"other": {"name":"Other locations", "country":"World", "state":"not_covered", "reason":"No verified official count series connected"}}
 
 def fetch_counts(key, start, end):
+    if key=="toronto":
+        return toronto_daily.fetch_counts(start,end)
+    if key in colombia_daily.MUNICIPALITIES:
+        return colombia_daily.fetch_counts(key,start,end)
     _, _, _, host, dataset, field = SOURCES[key]
     if key == "boston":
         url = "https://data.boston.gov/api/3/action/datastore_search_sql"
@@ -77,19 +85,20 @@ def recent_weekday_mean(rows, day):
     weights = [0.5 ** ((rows[-1][0]-d).days/28) for d,_ in matching]
     return sum(w*n for w,(_,n) in zip(weights,matching))/sum(weights)
 
-def fit(rows, target):
-    if len(rows) < TRAIN + GAP + HOLDOUT:
+def fit(rows, target, lag=LAG):
+    gap=lag+1
+    if len(rows) < TRAIN + gap + HOLDOUT:
         raise ValueError("insufficient contiguous history")
     # All candidates use only observations available at the simulated issue.
     # Choose on the first half of the holdout, then require improvement on
     # the second half before promoting. This is a promotion gate, not an
     # independent accuracy claim; prospective scores supply that evidence.
     errors, replay = [], []
-    for i in range(TRAIN + GAP, len(rows)):
+    for i in range(TRAIN + gap, len(rows)):
         day, observed = rows[i]
-        train = rows[i-GAP-TRAIN:i-GAP]
+        train = rows[i-gap-TRAIN:i-gap]
         raw = weekday_mean(train, day)
-        available_errors = errors[:-GAP] if len(errors) > GAP else []
+        available_errors = errors[:-gap] if len(errors) > gap else []
         bias = mean(available_errors[-28:]) if available_errors else 0
         replay.append((day, observed, {"weekday":raw,
                       "bias":max(0,raw+bias),
@@ -121,19 +130,31 @@ def update_source(key, previous, now, fetch=fetch_counts):
     name,country,zone,host,dataset,_ = SOURCES[key]
     today = now.astimezone(ZoneInfo(zone)).date()
     # Leave a conservative reporting lag; source counts can still be revised.
-    end = today - timedelta(days=LAG)
-    start = end - timedelta(days=WINDOW)
+    colombian=key in colombia_daily.MUNICIPALITIES
+    lag=colombia_daily.LAG if colombian else toronto_daily.LAG if key=="toronto" else LAG
+    gap=lag+1
+    window=max(WINDOW,TRAIN+gap+HOLDOUT+14)
+    ledger_size=lag+90 if lag>LAG else 90
+    end = today - timedelta(days=lag)
+    start = end - timedelta(days=window)
     target = today + timedelta(days=1)
-    base = {"name":name,"country":country,"frequency":"day","timezone":zone,
+    base = {"name":name,"country":country,"country_code":"CO" if colombian else "CA" if key=="toronto" else "US","frequency":"day","timezone":zone,
             "source_url":f"https://{host}", "dataset":dataset,
-            "count_unit":"provider records by occurrence date","assumed_reporting_lag_days":LAG}
+            "count_unit":"provider records by occurrence date","assumed_reporting_lag_days":lag}
+    if colombian:
+        base.update(country_code="CO", category="Personal theft", count_unit="reported theft victims by occurrence date",
+                    source_url=f"https://{host}/d/{dataset}", source_release_frequency="monthly",
+                    region_code="CO-"+colombia_daily.MUNICIPALITIES[key][1])
+    elif key=="toronto":
+        base.update(country_code="CA",category="Selected community safety indicators",count_unit="reported offence or victim rows by occurrence date",
+                    source_url=toronto_daily.LAYER,source_release_frequency="historical batch; cadence unverified")
     try:
         counts = fetch(key,start,end)
-        required = [end-timedelta(days=n) for n in range(TRAIN+GAP+HOLDOUT,0,-1)]
+        required = [end-timedelta(days=n) for n in range(TRAIN+gap+HOLDOUT,0,-1)]
         if any(d not in counts for d in required):
             raise ValueError("missing daily periods")
         rows = [(d,counts[d]) for d in required]
-        result = fit(rows,target)
+        result = fit(rows,target,lag=lag)
         # Retain every previous issuance in immutable D1 snapshots; carry the
         # recent ledger for prospective comparison across free-instance restarts.
         issued = [dict(i) for i in previous.get("issued", [])]
@@ -149,8 +170,8 @@ def update_source(key, previous, now, fetch=fetch_counts):
         current = next(i for i in issued if i["target"]==target.isoformat())
         return {**base,"state":"forecast_available","through":required[-1].isoformat(),
                 "trained_at":now.isoformat(),"target":target.isoformat(),"forecast":current,
-                "metrics":result,"issued":issued[-90:],
-                "prospective":scores(issued[-90:],daily=True,minimum_days=28)}
+                "metrics":result,"issued":issued[-ledger_size:],
+                "prospective":scores(issued[-ledger_size:],daily=True,minimum_days=28)}
     except (ValueError, KeyError, TypeError, OSError, TimeoutError):
         return {**base, **{k:v for k,v in previous.items() if k in ("through","trained_at","target","forecast","metrics","issued","prospective")},
                 "state":"retained_after_error" if previous.get("forecast") else "insufficient_or_unavailable",
@@ -162,4 +183,4 @@ def refresh(prior=None, now=None, fetch=fetch_counts):
     with ThreadPoolExecutor(max_workers=3) as pool:
         rows = list(pool.map(lambda k: update_source(k,old.get(k,{}),now,fetch), SOURCES))
     return {"fetched_at":now.isoformat(),"model":MODEL,"locations":{**dict(zip(SOURCES,rows)),**CATALOG_ONLY},
-            "disclaimer":"Daily provider records; not all crimes, not street-level predictions. Unsupported places are unknown."}
+            "disclaimer":"Daily estimates of source-specific records or victims; not all crimes, not real-time or street-level predictions. Monthly-release series use an assumed longer lag. Unsupported places are unknown."}
