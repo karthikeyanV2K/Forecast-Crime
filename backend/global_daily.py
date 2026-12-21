@@ -9,8 +9,9 @@ from urllib.parse import urlencode
 from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 import json
+from forecast_learning import scores
 
-MODEL = "weekday-mean-with-rolling-bias-v1"
+MODEL = "weekday-count-adaptive-v2"
 LAG = 14
 TRAIN = 84
 HOLDOUT = 28
@@ -69,32 +70,52 @@ def weekday_mean(rows, day):
     matching = [n for d, n in rows if d.weekday() == day.weekday()]
     return mean(matching) if matching else mean(n for _, n in rows)
 
+def recent_weekday_mean(rows, day):
+    matching = [(d,n) for d,n in rows if d.weekday() == day.weekday()]
+    if not matching:
+        return weekday_mean(rows, day)
+    weights = [0.5 ** ((rows[-1][0]-d).days/28) for d,_ in matching]
+    return sum(w*n for w,(_,n) in zip(weights,matching))/sum(weights)
+
 def fit(rows, target):
     if len(rows) < TRAIN + GAP + HOLDOUT:
         raise ValueError("insufficient contiguous history")
-    errors, baseline_errors, comparisons = [], [], []
+    # All candidates use only observations available at the simulated issue.
+    # Choose on the first half of the holdout, then require improvement on
+    # the second half before promoting. This is a promotion gate, not an
+    # independent accuracy claim; prospective scores supply that evidence.
+    errors, replay = [], []
     for i in range(TRAIN + GAP, len(rows)):
         day, observed = rows[i]
-        raw = weekday_mean(rows[i-GAP-TRAIN:i-GAP], day)
-        # Each correction uses past residuals only (no target leakage).
+        train = rows[i-GAP-TRAIN:i-GAP]
+        raw = weekday_mean(train, day)
         available_errors = errors[:-GAP] if len(errors) > GAP else []
         bias = mean(available_errors[-28:]) if available_errors else 0
-        corrected = max(0, raw + bias)
-        errors.append(observed - raw)
-        baseline_errors.append(abs(observed - raw))
-        comparisons.append({"target":day.isoformat(),"expected":round(corrected,2),
-                            "observed":observed,"error":round(observed-corrected,2)})
-    bias = mean(errors[-28:])
-    raw = weekday_mean(rows[-TRAIN:], target)
-    baseline_mae = mean(baseline_errors[-HOLDOUT:])
-    candidate_mae = mean(abs(r["error"]) for r in comparisons[-HOLDOUT:])
-    # Use calibrated variant only when it improved this rolling evaluation.
-    correction = bias if candidate_mae <= baseline_mae else 0
-    expected = max(0, raw+correction)
-    return {"model": MODEL, "raw_expected":round(raw,2),"correction":round(correction,2),
-            "expected":round(expected,2),"training_days":TRAIN,"backtest_days":HOLDOUT,
+        replay.append((day, observed, {"weekday":raw,
+                      "bias":max(0,raw+bias),
+                      "recent_weekday":recent_weekday_mean(train,day)}))
+        errors.append(observed-raw)
+    holdout = replay[-HOLDOUT:]
+    selection, gate = holdout[:HOLDOUT//2], holdout[HOLDOUT//2:]
+    def mae(records, model):
+        return mean(abs(a-p[model]) for _,a,p in records)
+    candidate = min(("weekday","bias","recent_weekday"), key=lambda m:mae(selection,m))
+    baseline_mae = mae(gate,"weekday")
+    candidate_mae = mae(gate,candidate)
+    chosen = candidate if candidate_mae < baseline_mae else "weekday"
+    train = rows[-TRAIN:]
+    raw = weekday_mean(train,target)
+    expected = {"weekday":raw,"bias":max(0,raw+mean(errors[-28:])),
+                "recent_weekday":recent_weekday_mean(train,target)}[chosen]
+    comparisons = [{"target":day.isoformat(),"expected":round(p[chosen],2),
+                    "observed":a,"error":round(a-p[chosen],2)} for day,a,p in gate]
+    return {"model":MODEL,"selected_model":chosen,"candidate_model":candidate,
+            "raw_expected":round(raw,2),"correction":round(expected-raw,2),
+            "expected":round(expected,2),"training_days":TRAIN,
+            "backtest_days":len(gate),"selection_days":len(selection),
             "baseline_mae":round(baseline_mae,2),"candidate_mae":round(candidate_mae,2),
-            "recent_backtest":comparisons[-HOLDOUT:], "comparison_kind":"rolling retrospective with assumed publication lag; actual revision vintages not verified"}
+            "recent_backtest":comparisons,
+            "comparison_kind":"lag-matched retrospective selection and promotion gate; actual revision vintages not verified; prospective scoring separate"}
 
 def update_source(key, previous, now, fetch=fetch_counts):
     name,country,zone,host,dataset,_ = SOURCES[key]
@@ -124,13 +145,14 @@ def update_source(key, previous, now, fetch=fetch_counts):
         if not any(i["target"]==target.isoformat() for i in issued):
             issued.append({"target":target.isoformat(),"expected":result["expected"],
                            "raw_expected":result["raw_expected"],"correction":result["correction"],
-                           "issued_at":now.isoformat(),"observed":None,"error":None})
+                           "issued_at":now.isoformat(),"model":MODEL,"selected_model":result["selected_model"],"observed":None,"error":None})
         current = next(i for i in issued if i["target"]==target.isoformat())
         return {**base,"state":"forecast_available","through":required[-1].isoformat(),
                 "trained_at":now.isoformat(),"target":target.isoformat(),"forecast":current,
-                "metrics":result,"issued":issued[-90:]}
+                "metrics":result,"issued":issued[-90:],
+                "prospective":scores(issued[-90:],daily=True,minimum_days=28)}
     except (ValueError, KeyError, TypeError, OSError, TimeoutError):
-        return {**base, **{k:v for k,v in previous.items() if k in ("through","trained_at","target","forecast","metrics","issued")},
+        return {**base, **{k:v for k,v in previous.items() if k in ("through","trained_at","target","forecast","metrics","issued","prospective")},
                 "state":"retained_after_error" if previous.get("forecast") else "insufficient_or_unavailable",
                 "reason":"Official feed unavailable or recent series is incomplete; no new forecast issued"}
 

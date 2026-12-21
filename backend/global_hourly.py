@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 import json
 import math
 import h3
+from forecast_learning import scores
 
 LAG = 14
 DAYS = 84
@@ -171,7 +172,9 @@ def source(key,prior,now,fetch=download):
             d=date.fromisoformat(item["day"])
             if d in days: item["observed"]=v(d)
         if not any(i["day"]==target.isoformat() for i in issued):
-            issued.append({"day":target.isoformat(),"expected":schedule,"issued_at":now.isoformat()})
+            issued.append({"day":target.isoformat(),"expected":schedule,"issued_at":now.isoformat(),
+                           "baseline":[round(mean(n),3) for n in zip(*(v(d) for d in days[-TRAIN:]))],
+                           "model":MODEL,"selected":"weekday" if selected else "mean"})
         current=next(i for i in issued if i["day"]==target.isoformat())
         # H3 selected only on data before holdout and publication lag.
         selection_days=days[:-TEST-LAG]; totals=Counter()
@@ -188,7 +191,7 @@ def source(key,prior,now,fetch=download):
         previous_hex=[dict(i) for i in prior.get("h3_issued",[])]
         for item in previous_hex:
             d=date.fromisoformat(item["day"])
-            if d in days and sum(cells[d].values())/sum(hours[d].values())>=.80:
+            if d in days and sum(cells[d].values()) == sum(hours[d].values()):
                 item["observed"]={cell:cells[d][cell] for cell in item["expected"]}
         if hexes and not any(i["day"]==target.isoformat() for i in previous_hex):
             previous_hex.append({"day":target.isoformat(),"expected":{cell:m["expected"] for cell,m in hexes.items()},
@@ -211,7 +214,7 @@ def source(key,prior,now,fetch=download):
         hourly_hex=[dict(i) for i in prior.get("h3_hourly_issued",[])]
         for item in hourly_hex:
             d=date.fromisoformat(item["day"])
-            if d in days and sum(cells[d].values())/sum(hours[d].values())>=.80:
+            if d in days and sum(cells[d].values()) == sum(hours[d].values()):
                 item["observed"]={cell:[cell_hours[d][(cell,h)] for h in range(24)] for cell in item["expected"]}
         if cell_schedules and not any(i["day"]==target.isoformat() for i in hourly_hex):
             hourly_hex.append({"day":target.isoformat(),"expected":{cell:m["expected"] for cell,m in cell_schedules.items()},"issued_at":now.isoformat()})
@@ -221,7 +224,7 @@ def source(key,prior,now,fetch=download):
             for cell,values in current_hourly["expected"].items():
                 if cell in hexes:
                     hexes[cell]["hourly_expected"]=values
-                    if cell in cell_schedules:
+                    if cell in cell_schedules and current_hourly["issued_at"] == now.isoformat():
                         hexes[cell]["hourly_metrics"]={k:v for k,v in cell_schedules[cell].items() if k!="expected"}
         history=[]
         for item in issued:
@@ -238,8 +241,9 @@ def source(key,prior,now,fetch=download):
                            "recent_backtest":backtest[-24:],"raw_expected":round(mean(v(d)[0] for d in days[-TRAIN:]),3),"correction":round(current["expected"][0]-mean(v(d)[0] for d in days[-TRAIN:]),3),
                            "expected":current["expected"][0],"comparison_kind":"lag-matched retrospective model selection; independent prospective scoring pending; publication vintages unavailable"},
                 "h3":{"resolution":8,"frequency":"day","target":target.isoformat(),"state":"forecast_available" if hexes else "insufficient_geocoded_history",
-                      "cells":hexes,"coverage":"selected cells only; no individual or exact-location forecast"},
-                "h3_issued":previous_hex,"h3_hourly_issued":hourly_hex}
+                      "cells":hexes,"coverage":"selected geocoded provider records only; scoring requires all records geocoded on the target day; no individual or exact-location forecast"},
+                "h3_issued":previous_hex,"h3_hourly_issued":hourly_hex,
+                "prospective":scores(issued[-32:])}
     except (ValueError,KeyError,TypeError,OSError,TimeoutError):
         return {**base,**prior,"state":"retained_after_error" if prior.get("forecast") else "insufficient_or_unavailable",
                 "reason":"Official source incomplete, stale, over budget, or unavailable; no new issue"}
