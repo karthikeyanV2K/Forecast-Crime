@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 DATASET = "4rxi-8m8d"
+INJURY_DATASET = "jr6v-i33g"
 HOST = "www.datos.gov.co"
 LAG = 75  # conservative assumed lag, not a measured reporting vintage
 MUNICIPALITIES = {
@@ -17,11 +18,28 @@ MUNICIPALITIES = {
     "co-cali-theft": ("Cali", "76001"),
     "co-barranquilla-theft": ("Barranquilla", "08001"),
     "co-cartagena-theft": ("Cartagena", "13001"),
+    "co-bucaramanga-theft": ("Bucaramanga", "68001"),
+    "co-ibague-theft": ("Ibagué", "73001"),
+    "co-pereira-theft": ("Pereira", "66001"),
+    "co-cucuta-theft": ("Cúcuta", "54001"),
+    "co-santa-marta-theft": ("Santa Marta", "47001"),
+    "co-bogota-injury": ("Bogotá", "11001"),
+    "co-medellin-injury": ("Medellín", "05001"),
+    "co-cali-injury": ("Cali", "76001"),
+    "co-barranquilla-injury": ("Barranquilla", "08001"),
+    "co-cartagena-injury": ("Cartagena", "13001"),
 }
 LIMIT = 501
 
-def query(params):
-    url = f"https://{HOST}/resource/{DATASET}.json?" + urlencode(params)
+def dataset_for(key):
+    if key not in MUNICIPALITIES: raise KeyError(key)
+    return INJURY_DATASET if key.endswith("-injury") else DATASET
+
+def category_for(key):
+    return "Personal injury" if dataset_for(key)==INJURY_DATASET else "Personal theft"
+
+def query(params, dataset=DATASET):
+    url = f"https://{HOST}/resource/{dataset}.json?" + urlencode(params)
     with urlopen(Request(url, headers={"Accept":"application/json","User-Agent":"Forecast-Crime/1.0"}),timeout=25) as response:
         raw = response.read(300_001)
     if len(raw) > 300_000:
@@ -37,8 +55,9 @@ def integer(value):
         raise ValueError("invalid Colombia count")
     return int(value)
 
-def fetch_counts(key, start, end, request=query):
+def fetch_counts(key, start, end, request=None):
     _, code = MUNICIPALITIES[key]
+    if request is None: request=lambda params: query(params,dataset_for(key))
     if not 0 < (end-start).days < LIMIT:
         raise ValueError("daily window out of bounds")
     where = f"cod_muni='{code}' AND fecha_hecho >= '{start}' AND fecha_hecho < '{end}'"
