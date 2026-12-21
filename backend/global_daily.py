@@ -30,7 +30,7 @@ SOURCES = {
     "dallas": ("Dallas", "United States", "America/Chicago", "www.dallasopendata.com", "qv6i-rri7", "date1"),
     "boston": ("Boston", "United States", "America/New_York", "data.boston.gov", "b973d8cb-eeb2-4e7e-99da-c92938efc9c0", "OCCURRED_ON_DATE"),
 }
-SOURCES.update({key:(name,"Colombia","America/Bogota",colombia_daily.HOST,colombia_daily.DATASET,"fecha_hecho")
+SOURCES.update({key:(name,"Colombia","America/Bogota",colombia_daily.HOST,colombia_daily.dataset_for(key),"fecha_hecho")
                 for key,(name,_) in colombia_daily.MUNICIPALITIES.items()})
 SOURCES["toronto"]=("Toronto","Canada","America/Toronto",toronto_daily.HOST,"CSI_OPEN_DATA","OCC_DOY")
 CATALOG_ONLY = {"other": {"name":"Other locations", "country":"World", "state":"not_covered", "reason":"No verified official count series connected"}}
@@ -146,7 +146,7 @@ def update_source(key, previous, now, fetch=fetch_counts):
             "source_url":f"https://{host}", "dataset":dataset,
             "count_unit":"provider records by occurrence date","assumed_reporting_lag_days":lag}
     if colombian:
-        base.update(country_code="CO", category="Personal theft", count_unit="reported theft victims by occurrence date",
+        base.update(country_code="CO", category=colombia_daily.category_for(key), count_unit="reported victims by occurrence date",
                     source_url=f"https://{host}/d/{dataset}", source_release_frequency="monthly",
                     region_code="CO-"+colombia_daily.MUNICIPALITIES[key][1])
     elif key=="toronto":
