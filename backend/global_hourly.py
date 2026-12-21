@@ -25,7 +25,7 @@ MIN_CELL_RECORDS = 30
 MAX_CELLS = 100
 MAX_HOURLY_CELLS = 12
 MIN_HOURLY_RECORDS = 120
-MODEL = "lagged-weekday-hour-count-v1"
+MODEL = "lagged-weekday-hour-count-v2"
 # Local floating occurrence timestamps; source-specific record units.
 SOURCES = {
     "chicago": ("Chicago","United States","America/Chicago","data.cityofchicago.org","ijzp-q8t2","id","date",None,"latitude","longitude"),
@@ -37,8 +37,7 @@ SOURCES = {
     "newyork": ("New York","United States","America/New_York","data.cityofnewyork.us","5uac-w243","cmplnt_num","cmplnt_fr_dt","cmplnt_fr_tm","latitude","longitude"),
 }
 BOUNDS={"dallas":(32.5,33.1,-97.1,-96.5),"boston":(42.2,42.5,-71.3,-70.8),"chicago":(41.5,42.1,-88.0,-87.4),"sanfrancisco":(37.6,38.0,-123.0,-122.2),"seattle":(47.4,47.8,-122.5,-122.1),"newyork":(40.45,41.0,-74.3,-73.65)}
-UNSUPPORTED = {"toronto":"Official batch publication lag not validated for hourly forecasting",
-               "uk":"Public police incident data is monthly; no occurrence hour"}
+UNSUPPORTED = {"uk":"Public police incident data is monthly; no occurrence hour"}
 def request(url, params):
     with urlopen(Request(url+"?"+urlencode(params),headers={"Accept":"application/json","User-Agent":"Forecast-Crime/1.0"}), timeout=40) as res:
         raw=res.read(4_000_001)
@@ -136,11 +135,11 @@ def predict(train,target,vector):
     same=[d for d in train if d.weekday()==target.weekday()]
     return [mean(v) for v in zip(*(vector(d) for d in same))]
 
-def fit(days,target,vector):
+def fit(days,target,vector,lag=LAG):
     # Benchmark same weekday hourly versus all-day mean hourly, matched lag.
     candidate=[]; baseline=[]; replay=[]
     for t in days[-TEST:]:
-        available=[d for d in days if d<t-timedelta(days=LAG)][-TRAIN:]
+        available=[d for d in days if d<t-timedelta(days=lag+1)][-TRAIN:]
         if len(available)<TRAIN: raise ValueError("insufficient training")
         p=predict(available,t,vector); b=[mean(v) for v in zip(*(vector(d) for d in available))]
         actual=vector(t)
@@ -177,7 +176,7 @@ def source(key,prior,now,fetch=download):
                            "model":MODEL,"selected":"weekday" if selected else "mean"})
         current=next(i for i in issued if i["day"]==target.isoformat())
         # H3 selected only on data before holdout and publication lag.
-        selection_days=days[:-TEST-LAG]; totals=Counter()
+        selection_days=days[:-TEST-LAG-1]; totals=Counter()
         for d in selection_days:totals.update(cells[d])
         # Location coverage is explicit. Do not infer exact incident positions.
         hexes={}
@@ -248,9 +247,12 @@ def source(key,prior,now,fetch=download):
         return {**base,**prior,"state":"retained_after_error" if prior.get("forecast") else "insufficient_or_unavailable",
                 "reason":"Official source incomplete, stale, over budget, or unavailable; no new issue"}
 
-def refresh(prior=None,now=None,fetch=download):
+def refresh(prior=None,now=None,fetch=download,toronto_fetch=None):
     now=now or datetime.now(timezone.utc); old=(prior or {}).get("locations",{})
     with ThreadPoolExecutor(max_workers=2) as pool:
         values=list(pool.map(lambda k:source(k,old.get(k,{}),now,fetch),SOURCES))
-    return {"fetched_at":now.isoformat(),"model":MODEL,"locations":dict(zip(SOURCES,values)),
+    from toronto_hourly import source as toronto_source
+    locations=dict(zip(SOURCES,values))
+    locations["toronto"]=toronto_source(old.get("toronto",{}),now,**({"fetch":toronto_fetch} if toronto_fetch is not None else {}))
+    return {"fetched_at":now.isoformat(),"model":MODEL,"locations":locations,
             "unsupported":UNSUPPORTED,"disclaimer":"Reported records only. H3 daily and eligible hourly aggregate counts are approximate, selected cells only. Unknown elsewhere."}
