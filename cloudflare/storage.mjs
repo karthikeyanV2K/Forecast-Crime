@@ -57,6 +57,11 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS forecast_job_status (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     started_at TEXT NOT NULL, state TEXT NOT NULL, payload TEXT NOT NULL)`,
+  // Mutable model inputs are not forecast issuances. One bounded cache per
+  // supported city survives Render restarts; no historical evidence is changed.
+  `CREATE TABLE IF NOT EXISTS forecast_input_cache (
+    city TEXT PRIMARY KEY CHECK(city IN ('chicago','sf')),
+    generated_at TEXT NOT NULL, payload TEXT NOT NULL, sha256 TEXT NOT NULL)`,
   // Atomically migrate the two v1 delete triggers. Never relax issuance
   // immutability; even a cache delete needs an old, non-current snapshot
   // and an evidence receipt from the same transaction.
@@ -89,7 +94,7 @@ async function digest(text) {
 // New large immutable snapshots use lossless gzip; hashes remain over original
 // UTF-8 JSON. The old plain-text format remains readable without migration.
 const ATLAS_BUDGET = 400_000_000;
-const COMPRESSED_VIEWS = new Set(["global-hourly", ...REGIONAL_VIEWS]);
+const COMPRESSED_VIEWS = new Set(["global", "global-hourly", "regions", ...REGIONAL_VIEWS]);
 const compactView = view => COMPRESSED_VIEWS.has(view) || view.startsWith("national-");
 async function pack(payload) {
   if (encoder.encode(payload).length < 4096) return payload;
@@ -179,6 +184,81 @@ async function readBody(request) {
     }
     return JSON.parse(text + decoder.decode());
   } finally { reader.releaseLock(); }
+}
+
+// Input caches are deliberately distinct from immutable forecasts. Only the
+// model's bounded aggregate arrays/maps are admitted; never raw incident rows.
+function exactKeys(value, keys) {
+  return object(value) && Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value,k));
+}
+
+function validDay(day) {
+  return typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day)
+    && Number.isFinite(Date.parse(day + "T00:00:00Z"))
+    && new Date(day + "T00:00:00Z").toISOString().slice(0,10) === day;
+}
+
+function utcCacheTime(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)$/.test(value)) return null;
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) return null;
+  const utc = new Date(time).toISOString();
+  if (utc.slice(0,19) !== value.slice(0,19)) return null;
+  // Preserve the sender's microseconds, but normalize to six digits and Z.
+  const fraction = /\.(\d{1,6})/.exec(value)?.[1] || "";
+  return utc.slice(0,19) + "." + fraction.padEnd(6,"0") + "Z";
+}
+
+function validInputCache(city, envelope) {
+  if (!exactKeys(envelope,["version","generated_at","value"]) || envelope.version !== 1 ||
+      !utcCacheTime(envelope.generated_at)) return false;
+  const value = envelope.value;
+  if (city === "chicago") {
+    return exactKeys(value,["kind","start","end","counts_checked_day","counts","weather"])
+      && value.kind === "chicago-aggregates-v1"
+      && validDay(value.start) && validDay(value.end) && value.start < value.end
+      && validDay(value.counts_checked_day)
+      && Array.isArray(value.counts) && value.counts.length === 5040
+      && value.counts.every(row => Array.isArray(row) && row.length === 22 && row.every(n => Number.isSafeInteger(n) && n>=0))
+      && Array.isArray(value.weather) && value.weather.length === 5040
+      && value.weather.every(row => Array.isArray(row) && row.length === 3 && row.every(n => n === null || Number.isFinite(n)));
+  }
+  if (city === "sf") {
+    return exactKeys(value,["kind","history"]) && value.kind === "sf-aggregates-v1"
+      && exactKeys(value.history,["day","values"]) && validDay(value.history.day)
+      && Array.isArray(value.history.values) && value.history.values.length === 2
+      && value.history.values.every(map => object(map) && Object.keys(map).length <= 2016 &&
+        Object.entries(map).every(([hour,n])=>validTarget(hour) && Number.isSafeInteger(n) && n>=0));
+  }
+  return false;
+}
+
+async function loadInputCache(db, city) {
+  const row = await db.prepare("SELECT payload,sha256 FROM forecast_input_cache WHERE city=?").bind(city).first();
+  if (!row) return json({cache:null});
+  const decoded = await checkedSnapshot(row);
+  if (!validInputCache(city,JSON.parse(decoded.payload))) return json({error:"Invalid saved input cache"},503);
+  return json({cache:decoded});
+}
+
+async function saveInputCache(request, db, city) {
+  let value;
+  try { value = await readBody(request); }
+  catch { return json({error:"Invalid or oversized input cache"},400); }
+  if (!validInputCache(city,value)) return json({error:"Invalid aggregate input cache"},400);
+  const payload = serialize(value);
+  if (encoder.encode(payload).length > MAX_ENTRY) return json({error:"Oversized input cache"},413);
+  const sha = await digest(payload);
+  const stored = await pack(payload);
+  // Canonical UTC comparison avoids offset/fractional precision ambiguity.
+  // Exact retries are accepted, while older or equal conflicting writes
+  // cannot replace a fresher cache. City rows are independent and bounded.
+  await db.prepare(`INSERT INTO forecast_input_cache(city,generated_at,payload,sha256) VALUES(?,?,?,?)
+    ON CONFLICT(city) DO UPDATE SET generated_at=excluded.generated_at,payload=excluded.payload,sha256=excluded.sha256
+    WHERE excluded.generated_at>forecast_input_cache.generated_at`)
+    .bind(city,utcCacheTime(value.generated_at),stored,sha).run();
+  const current = await db.prepare("SELECT sha256 FROM forecast_input_cache WHERE city=?").bind(city).first();
+  return json({saved:current?.sha256===sha});
 }
 
 async function publish(request, db) {
@@ -272,9 +352,11 @@ async function maintain(db) {
     WHERE s.view IN ${PRUNABLE} AND ${OLD("s")} AND ${NEWER("s")}
     ORDER BY s.id LIMIT 1`).first();
   if (!row) return json({ pruned: 0, score_rows: 0, complete: true });
-  if (await digest(row.payload) !== row.sha256) return json({ error: "Retention integrity check failed; nothing deleted" }, 409);
+  let snapshot;
+  try { snapshot = await checkedSnapshot(row); }
+  catch { return json({ error: "Retention integrity check failed; nothing deleted" }, 409); }
   let value, scores;
-  try { value = JSON.parse(row.payload); scores = scoreRows(row.view, value); }
+  try { value = JSON.parse(snapshot.payload); scores = scoreRows(row.view, value); }
   catch { return json({ error: "Unrecognized historical snapshot; nothing deleted" }, 409); }
   // The original forecast must already be present in the immutable issuance
   // ledger; older imports lacking this evidence are not prunable.
@@ -371,6 +453,13 @@ export async function storageResponse(request, env) {
         await writeCoverage(db,body.view,row.sha256,summary).run();
         return json({view:body.view,snapshot_sha:row.sha256,indexed_if_current:true});
       }
+      if (path === "/api/storage/job-status" && request.method === "GET") {
+        const row = await db.prepare("SELECT payload FROM forecast_job_status WHERE singleton=1").first();
+        if (!row) return json({status:null});
+        const value = JSON.parse(row.payload);
+        if (!validJob(value)) return json({error:"Invalid saved status"},503);
+        return json({status:value});
+      }
       if (path === "/api/storage/job-status" && request.method === "POST") {
         let value;
         try { value = await readBody(request); } catch { return json({error:"Invalid status"},400); }
@@ -382,6 +471,12 @@ export async function storageResponse(request, env) {
           .bind(value.started_at,value.state,serialize(value)).run();
         return json({saved:true});
       }
+      if (path === "/api/storage/cache" && ["GET","POST"].includes(request.method)) {
+        const city = url.searchParams.get("city");
+        if (!CITIES.has(city)) return json({error:"Unsupported cache city"},400);
+        if (request.method === "GET") return await loadInputCache(db, city);
+        return await saveInputCache(request, db, city);
+      }
       if (path === "/api/storage/maintenance" && request.method === "POST") return await maintain(db);
       if (path === "/api/storage/scores" && request.method === "GET") {
         const city = url.searchParams.get("city"), after = Number(url.searchParams.get("after") || "0");
@@ -391,7 +486,7 @@ export async function storageResponse(request, env) {
       }
       if (path === "/api/storage/view" && request.method === "GET") {
         const view = url.searchParams.get("view");
-        if (!ATLAS_VIEWS.has(view) && view !== "backtest") return json({ error: "Invalid snapshot view" }, 400);
+        if (!VIEWS.has(view)) return json({ error: "Invalid snapshot view" }, 400);
         const row = await db.prepare("SELECT p.payload, s.sha256 FROM forecast_snapshot s JOIN forecast_payload p ON s.sha256=p.sha256 WHERE s.view=? ORDER BY s.rank_key DESC, s.id DESC LIMIT 1").bind(view).first();
         return json({ snapshot: await checkedSnapshot(row) || null });
       }
@@ -401,6 +496,13 @@ export async function storageResponse(request, env) {
         if (!CITIES.has(city) || !KEY.test(key)) return json({ error: "Invalid issuance query" }, 400);
         const row = await db.prepare("SELECT archive_key, payload, sha256 FROM forecast_issuance WHERE city=? AND archive_key=?").bind(city, key).first();
         return row ? json(row) : json({ error: "Not found" }, 404);
+      }
+      if (path === "/api/storage/archive-state" && request.method === "GET") {
+        const city = url.searchParams.get("city"), since = url.searchParams.get("since") || "";
+        if (!CITIES.has(city) || (since && !KEY.test(since))) return json({error:"Invalid archive query"},400);
+        const summary = await db.prepare("SELECT COUNT(*) AS n,MAX(archive_key) AS last FROM forecast_issuance WHERE city=? AND archive_key>=?")
+          .bind(city,since).first();
+        return json({count:summary.n,last:summary.last});
       }
       if (path === "/api/storage/archive" && request.method === "GET") {
         const city = url.searchParams.get("city"), after = url.searchParams.get("after") || "", since = url.searchParams.get("since") || "";

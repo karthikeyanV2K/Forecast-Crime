@@ -13,6 +13,8 @@ from forecast_learning import scores
 from forecast_intervals import band, CALIBRATION_DAYS
 import colombia_daily
 import toronto_daily
+import nsw_daily
+import france_monthly
 
 MODEL = "weekday-count-adaptive-v3"
 LAG = 14
@@ -33,11 +35,15 @@ SOURCES = {
 SOURCES.update({key:(name,"Colombia","America/Bogota",colombia_daily.HOST,colombia_daily.dataset_for(key),"fecha_hecho")
                 for key,(name,_) in colombia_daily.MUNICIPALITIES.items()})
 SOURCES["toronto"]=("Toronto","Canada","America/Toronto",toronto_daily.HOST,"CSI_OPEN_DATA","OCC_DOY")
+SOURCES.update({key:("New South Wales", "Australia", "Australia/Sydney", nsw_daily.HOST,
+                     "NSW_criminal_incidents_daily.xlsx", "Date") for key in nsw_daily.SERIES})
 CATALOG_ONLY = {"other": {"name":"Other locations", "country":"World", "state":"not_covered", "reason":"No verified official count series connected"}}
 
 def fetch_counts(key, start, end):
     if key=="toronto":
         return toronto_daily.fetch_counts(start,end)
+    if key in nsw_daily.SERIES:
+        return nsw_daily.select(nsw_daily.fetch(),key,start,end)
     if key in colombia_daily.MUNICIPALITIES:
         return colombia_daily.fetch_counts(key,start,end)
     _, _, _, host, dataset, field = SOURCES[key]
@@ -135,7 +141,8 @@ def update_source(key, previous, now, fetch=fetch_counts):
     today = now.astimezone(ZoneInfo(zone)).date()
     # Leave a conservative reporting lag; source counts can still be revised.
     colombian=key in colombia_daily.MUNICIPALITIES
-    lag=colombia_daily.LAG if colombian else toronto_daily.LAG if key=="toronto" else LAG
+    nsw=key in nsw_daily.SERIES
+    lag=colombia_daily.LAG if colombian else toronto_daily.LAG if key=="toronto" else nsw_daily.LAG if nsw else LAG
     gap=lag+1
     window=max(WINDOW,TRAIN+2*gap+HOLDOUT+CALIBRATION_DAYS+14)
     ledger_size=lag+90 if lag>LAG else 90
@@ -152,6 +159,10 @@ def update_source(key, previous, now, fetch=fetch_counts):
     elif key=="toronto":
         base.update(country_code="CA",category="Selected community safety indicators",count_unit="reported offence or victim rows by occurrence date",
                     source_url=toronto_daily.LAYER,source_release_frequency="historical batch; cadence unverified")
+    elif nsw:
+        base.update(country_code="AU",region_code="AU-NSW",category=nsw_daily.SERIES[key][0],
+                    count_unit="police-recorded criminal incidents",source_release_frequency="quarterly workbook",
+                    source_url=nsw_daily.PAGE,source_note=nsw_daily.ATTRIBUTION+". Statewide daily counts, not live reports or location-level data.")
     try:
         counts = fetch(key,start,end)
         required = [end-timedelta(days=n) for n in range(TRAIN+gap+HOLDOUT,0,-1)]
@@ -182,14 +193,34 @@ def update_source(key, previous, now, fetch=fetch_counts):
                 "metrics":result,"issued":issued[-ledger_size:],
                 "prospective":scores(issued[-ledger_size:],daily=True,minimum_days=28)}
     except (ValueError, KeyError, TypeError, OSError, TimeoutError):
-        return {**base, **{k:v for k,v in previous.items() if k in ("through","trained_at","target","forecast","metrics","issued","prospective")},
+        return {**base, **{k:v for k,v in previous.items() if k in ("through","trained_at","target","forecast","metrics","issued","prospective","source_history_start","source_history_end","source_observations")},
                 "state":"retained_after_error" if previous.get("forecast") else "insufficient_or_unavailable",
                 "reason":"Official feed unavailable or recent series is incomplete; no new forecast issued"}
 
-def refresh(prior=None, now=None, fetch=fetch_counts):
+def refresh(prior=None, now=None, fetch=fetch_counts, monthly_fetch=None, nsw_fetch=None):
     now = now or datetime.now(timezone.utc)
     old = (prior or {}).get("locations", {})
+    # Share one immutable, fully validated NSW workbook per scheduled run,
+    # instead of downloading separately for every offence series.
+    # Run the distinct native-monthly source in parallel with daily sources.
+    # Explicit test fetch injection never performs unsolicited live reads.
     with ThreadPoolExecutor(max_workers=3) as pool:
-        rows = list(pool.map(lambda k: update_source(k,old.get(k,{}),now,fetch), SOURCES))
-    return {"fetched_at":now.isoformat(),"model":MODEL,"locations":{**dict(zip(SOURCES,rows)),**CATALOG_ONLY},
-            "disclaimer":"Daily estimates of source-specific records or victims; not all crimes, not real-time or street-level predictions. Monthly-release series use an assumed longer lag. Unsupported places are unknown."}
+        au_task=pool.submit(nsw_fetch or nsw_daily.fetch) if fetch is fetch_counts or nsw_fetch is not None else None
+        fr_task=pool.submit(france_monthly.refresh,old,now,monthly_fetch or france_monthly.fetch) if fetch is fetch_counts or monthly_fetch is not None else None
+        def routed(key,start,end):
+            if key in nsw_daily.SERIES and au_task is not None:
+                return nsw_daily.select(au_task.result(),key,start,end)
+            return fetch(key,start,end)
+        rows = list(pool.map(lambda k: update_source(k,old.get(k,{}),now,routed), SOURCES))
+        if au_task is not None:
+            try:
+                au_rows=au_task.result()
+                for key,row in zip(SOURCES,rows):
+                    if key in au_rows and key in nsw_daily.SERIES and au_rows[key]:
+                        d=au_rows[key]
+                        row.update(source_history_start=min(d).isoformat(),source_history_end=max(d).isoformat(),source_observations=len(d))
+            except (ValueError,KeyError,TypeError,OSError,TimeoutError):
+                pass # Per-series failure retains last issuance and history.
+        monthly=fr_task.result() if fr_task is not None else {k:old[k] for k in france_monthly.SERIES if k in old}
+    return {"fetched_at":now.isoformat(),"model":MODEL,"locations":{**dict(zip(SOURCES,rows)),**monthly,**CATALOG_ONLY},
+            "disclaimer":"Source-specific daily or native monthly estimates of published records and indicators, not all crime or real-time events. Monthly statistics are never converted into daily or hourly values. Unsupported places are unknown."}

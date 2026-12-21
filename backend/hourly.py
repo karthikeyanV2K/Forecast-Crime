@@ -22,37 +22,117 @@ def fetch(url, params):
         return response.read()
 
 
-def collect(target):
+def _cached_aggregates(cache):
+    """Validate only aggregate counts/weather; never persist raw incident rows."""
+    try:
+        if cache["kind"] != "chicago-aggregates-v1":
+            return None
+        start, end = pd.Timestamp(cache["start"]), pd.Timestamp(cache["end"])
+        if start != start.normalize() or end != end.normalize() or end-start != pd.Timedelta(days=210):
+            return None
+        idx = pd.date_range(start, end, freq="h", inclusive="left")
+        counts = np.asarray(cache["counts"])
+        weather = np.asarray(cache["weather"], dtype=float)
+        if (counts.shape != (len(idx), len(DISTRICTS)) or weather.shape != (len(idx), len(FIELDS))
+                or not np.issubdtype(counts.dtype, np.number) or not np.isfinite(counts).all()
+                or (counts < 0).any() or (counts != np.floor(counts)).any()
+                or np.isinf(weather).any()):
+            return None
+        counts = pd.DataFrame(counts.astype(int), index=idx, columns=DISTRICTS)
+        if (counts.sum(axis=1).resample("D").sum() == 0).any():
+            return None
+        checked = pd.Timestamp(cache["counts_checked_day"])
+        if checked != checked.normalize():
+            return None
+        return counts, pd.DataFrame(weather, index=idx, columns=FIELDS), checked
+    except (TypeError, ValueError, KeyError, OverflowError):
+        return None
+
+
+def _download_counts(start, end):
+    parts = []
+    for first in pd.date_range(start, end, freq="35D", inclusive="left"):
+        last = min(first + pd.Timedelta(days=35), end)
+        data = fetch(CRIME, {"$select": "date,district",
+            "$where": f"date >= '{first.date()}' AND date < '{last.date()}'",
+            "$limit": 50000})
+        frame = pd.read_csv(BytesIO(data), dtype=str)
+        if len(frame) >= 50000 or set(frame.columns) != {"date", "district"}:
+            raise ValueError("Incomplete Chicago download")
+        parts.append(frame)
+    events = pd.concat(parts)
+    bins = pd.to_datetime(events.date).dt.floor("h")
+    return pd.crosstab(bins, events.district).reindex(
+        index=pd.date_range(start, end, freq="h", inclusive="left"), columns=DISTRICTS, fill_value=0)
+
+
+def collect(target, source_cache=None, cache_saved=None):
     ROOT.mkdir(parents=True, exist_ok=True)
     end = pd.Timestamp(pd.read_csv(BytesIO(fetch(CRIME, {"$select": "max(date)"}))).iloc[0, 0]).normalize()
     if not 0 <= (target.normalize() - end).days <= 14:
         raise ValueError(f"Unexpected Chicago feed cutoff {end}")
     start = end - pd.Timedelta(days=210)
-    parts = []
-    for first in pd.date_range(start, end, freq="35D", inclusive="left"):
-        last = first + pd.Timedelta(days=35)
-        path = ROOT / f"{first.date()}.csv"
-        if not path.exists():
-            data = fetch(CRIME, {"$select": "date,district",
-                "$where": f"date >= '{first.date()}' AND date < '{last.date()}'",
-                "$limit": 50000})
-            frame = pd.read_csv(BytesIO(data), dtype=str)
-            if len(frame) >= 50000 or set(frame.columns) != {"date", "district"}:
-                raise ValueError("Incomplete Chicago download")
-            path.write_bytes(data)
-        parts.append(pd.read_csv(path, dtype=str))
-    events = pd.concat(parts)
-    bins = pd.to_datetime(events.date).dt.floor("h")
-    counts = pd.crosstab(bins, events.district).reindex(
-        index=pd.date_range(start, end, freq="h", inclusive="left"), columns=DISTRICTS, fill_value=0)
-    if (counts.sum(axis=1).resample("D").sum() == 0).any():
+    cached = _cached_aggregates(source_cache or {})
+    cache_path = ROOT / "chicago-aggregate-cache.json"
+    # Local aggregate cache keeps the direct CLI/watch path efficient, and is
+    # a warm-process fallback if the optional durable cache is temporarily
+    # unavailable. Prefer the freshest validated window.
+    try:
+        local = _cached_aggregates(json.loads(cache_path.read_text()))
+        if local is not None and (cached is None or
+                (local[0].index[-1],local[2]) > (cached[0].index[-1],cached[2])):
+            cached = local
+    except (OSError, ValueError, TypeError):
+        pass
+    cached_counts = cached_weather = checked = None
+    if cached is not None:
+        c, w, checked = cached
+        if c.index[0] <= start <= c.index[-1] and c.index[-1] < end and checked <= target.normalize():
+            cached_counts, cached_weather = c, w
+    # Reuse a same-day count aggregate; on a new issue day or new cutoff,
+    # re-fetch the recent 14 days for reporting corrections and all new days.
+    if cached_counts is not None:
+        cached_end = cached_counts.index[-1] + pd.Timedelta(hours=1)
+        if cached_end == end and checked == target.normalize():
+            counts = cached_counts
+        else:
+            first = max(start, min(cached_end, end - pd.Timedelta(days=14)))
+            if first > start:
+                old = cached_counts.loc[(cached_counts.index >= start) & (cached_counts.index < first)]
+                counts = pd.concat([old, _download_counts(first, end)])
+            else:
+                counts = _download_counts(start, end)
+    else:
+        counts = _download_counts(start, end)
+    count_index = pd.date_range(start, end, freq="h", inclusive="left")
+    if not counts.index.equals(count_index) or (counts.sum(axis=1).resample("D").sum() == 0).any():
         raise ValueError("Missing incident days")
+    # Historical previous-day weather is stable enough to reuse. Always fetch
+    # the most recent three days plus any missing interval and the target's
+    # actual previous-day forecast, rather than reuse yesterday's target.
+    weather_start = start
+    if cached_weather is not None:
+        weather_start = max(start, min(cached_weather.index[-1].normalize(),
+                                       end - pd.Timedelta(days=3)))
     payload = json.loads(fetch(WEATHER, dict(latitude=41.88, longitude=-87.63,
-        hourly=",".join(FIELDS), start_date=str(start.date()),
+        hourly=",".join(FIELDS), start_date=str(weather_start.date()),
         end_date=str((target + pd.Timedelta(days=1)).date()))))
-    weather = pd.DataFrame(payload["hourly"]).set_index("time")
+    weather = pd.DataFrame(payload["hourly"]).set_index("time")[FIELDS]
     weather.index = pd.to_datetime(weather.index, utc=True).tz_convert(ZONE).tz_localize(None)
-    weather = weather.groupby(level=0).mean().reindex(pd.date_range(start, target, freq="h"))
+    weather = weather.groupby(level=0).mean()
+    if cached_weather is not None and weather_start > start:
+        old = cached_weather.loc[(cached_weather.index >= start) & (cached_weather.index < weather_start)]
+        weather = pd.concat([old, weather.loc[weather.index >= weather_start]])
+    weather = weather.reindex(pd.date_range(start, target, freq="h"))
+    if np.isfinite(weather.reindex(count_index).to_numpy(dtype=float)).all(axis=1).mean() >= .95:
+        hist = weather.reindex(count_index).astype(object)
+        hist = hist.where(pd.notna(hist), None)
+        value = dict(kind="chicago-aggregates-v1", start=str(start.date()),
+            end=str(end.date()), counts_checked_day=str(target.date()),
+            counts=counts.to_numpy(dtype=int).tolist(), weather=hist.to_numpy().tolist())
+        save(cache_path, value)
+        if cache_saved is not None:
+            cache_saved(value)
     return counts, weather
 
 
@@ -186,13 +266,13 @@ def calibrate(report, records, counts, target):
             "districts": {k: round(v * factor, 4) for k, v in report["districts"].items()}}
 
 
-def refresh():
+def refresh(source_cache=None, cache_saved=None):
     now = pd.Timestamp.now("UTC")
     target = (now.floor("h") + pd.Timedelta(hours=1)).tz_convert(ZONE).tz_localize(None)
     # Source wall times cannot disambiguate the repeated fall hour.
     if pd.isna(target.tz_localize(ZONE, ambiguous="NaT")):
         raise ValueError("Ambiguous local hour")
-    counts, weather = collect(target)
+    counts, weather = collect(target, source_cache, cache_saved)
     archive = ROOT / "forecasts"
     archive.mkdir(exist_ok=True)
     path = archive / target.strftime("%Y%m%d-%H.json")

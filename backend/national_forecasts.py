@@ -13,6 +13,7 @@ import json
 import math
 import hashlib
 from national_codes import ISO3_TO_2
+import singapore_annual
 
 BASE = "https://data.unodc.org/api/dataset/v1/reports/"
 REPORTS = {
@@ -67,7 +68,7 @@ def normalized(view, rows, year):
         key=hashlib.sha256(json.dumps([report,iso3,name,indicator,row.get("dimension"),category],ensure_ascii=False).encode()).hexdigest()[:24]
         meta={"country":name,"country_code":ISO3_TO_2[iso3],"category":category if category!="Total" else indicator,
               "indicator":indicator,"frequency":"annual","count_unit":"reported victim counts" if view=="national-homicide" else "reported offence counts",
-              "source_url":"https://data.unodc.org/api/dataset/reports/"+report}
+              "source_url":"https://data.unodc.org/api/dataset/reports/"+report, "publisher":"UNODC"}
         metadata[key]=meta
         value=row.get("value")
         if not isinstance(value,(int,float)) or isinstance(value,bool) or not math.isfinite(value) or value<0 or int(value)!=value:
@@ -138,7 +139,7 @@ def fetch_rates(year):
         groups[key][1][y]=round(n,5)
     return len(rows),groups
 
-def refresh(view, prior=None, now=None, fetch=fetch_report):
+def refresh(view, prior=None, now=None, fetch=fetch_report, fetch_singapore=None):
     now=now or datetime.now(timezone.utc)
     year=now.year; target=year+1
     if view==RATE_VIEW:
@@ -148,7 +149,25 @@ def refresh(view, prior=None, now=None, fetch=fetch_report):
         row_count=len(rows)
         groups=normalized(view,rows,year)
     if not groups: raise ValueError("no usable official country series")
-    fingerprint=hashlib.sha256(json.dumps(groups,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+    supplements = {}
+    # Tests/offline callers injecting a primary feed should not implicitly
+    # reach a second remote service. Production uses the real default.
+    if view in singapore_annual.VIEW_CATEGORIES and (fetch is fetch_report or fetch_singapore is not None):
+        getter = fetch_singapore or singapore_annual.fetch_dataset
+        for dataset in singapore_annual.DATASETS:
+            try:
+                n, additional = singapore_annual.normalize(view, dataset, year, getter(dataset))
+                if set(groups).intersection(additional):
+                    raise ValueError("supplemental series collision")
+                groups.update(additional)
+                row_count += n
+                supplements[dataset] = {"state": "validated", "rows": n, "series": len(additional),
+                                        "publisher": singapore_annual.PUBLISHER}
+            except (ValueError, KeyError, TypeError, OSError, TimeoutError):
+                # Supplemental outage must not block UNODC. The old immutable
+                # series is retained below, explicitly stale; do not reforecast.
+                supplements[dataset] = {"state": "unavailable", "publisher": singapore_annual.PUBLISHER}
+    fingerprint=hashlib.sha256(json.dumps([groups,supplements],sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
     if prior and prior.get("source_hash")==fingerprint and prior.get("target_year")==target:
         return prior
     old=(prior or {}).get("locations",{})
@@ -173,6 +192,17 @@ def refresh(view, prior=None, now=None, fetch=fetch_report):
                      **({"forecast":forecast} if forecast else {}),
                      **({"metrics":fit,"trained_at":now.isoformat()} if fit else {"reason":"Incomplete or stale annual history; no new forecast issued"})}
     for key,value in old.items():
-        if key not in result: result[key]={**value,"state":"retained_after_error","reason":"Series absent in current provider report"}
-    return {"fetched_at":now.isoformat(),"source_hash":fingerprint,"target_year":target,"report":"VC.IHR.PSRC.P5" if view==RATE_VIEW else REPORTS[view][0],"publisher":"World Bank / UNODC" if view==RATE_VIEW else "UNODC","frequency":"annual","locations":result,
-            "source_rows":row_count,"disclaimer":"Official annual counts or rates, not all crime. Provider coverage and definitions vary; estimates are not live local forecasts."}
+        if key not in result:
+            unavailable = supplements.get(value.get("source_dataset"), {}).get("state") == "unavailable"
+            result[key]={**value,"state":"retained_after_error","reason":"Supplemental source unavailable; no new forecast issued" if unavailable else "Series absent in current provider report"}
+
+    snapshot = {"fetched_at":now.isoformat(),"source_hash":fingerprint,"target_year":target,"report":"VC.IHR.PSRC.P5" if view==RATE_VIEW else REPORTS[view][0],"publisher":"World Bank / UNODC" if view==RATE_VIEW else "UNODC","frequency":"annual","locations":result,
+                "source_rows":row_count,"disclaimer":"Official annual counts or rates, not all crime. Provider coverage and definitions vary; estimates are not live local forecasts."}
+    if supplements:
+        snapshot.update(publisher="UNODC and Singapore Police Force / SINGSTAT",source_status=supplements)
+        snapshot["disclaimer"] += " Singapore national, police division and NPC counts are separate, overlapping series; do not add them together. No hourly or H3 data."
+        # The Worker limits a decompressed snapshot to 1.5 MB. Never silently
+        # truncate a dataset to fit; the previous good snapshot stays readable.
+        if len(json.dumps(snapshot, ensure_ascii=True, separators=(",",":" )).encode()) > 1_500_000:
+            raise ValueError("annual supplement snapshot exceeds storage cap")
+    return snapshot

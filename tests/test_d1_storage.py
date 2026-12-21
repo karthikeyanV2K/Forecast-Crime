@@ -121,7 +121,7 @@ def test_full_refresh_attempts_independent_atlas_views(monkeypatch):
     monkeypatch.setattr(store, "refresh_city", collect)
     monkeypatch.setattr(store, "refresh_atlas", collect)
     result = store.refresh(include_atlas=True, progress=lambda name, prev: progress.append((name, prev)))
-    assert attempted == ["sf", "chicago", "headlines", "observed", "regions"]
+    assert attempted == ["sf", "chicago", *store.ATLAS_VIEWS]
     assert result["sf"] == result["chicago"] == result["observed"] == result["regions"] == "saved_and_verified"
     assert result["headlines"] == "ValueError"
     assert progress[-1][1]["observed"] == "saved_and_verified"

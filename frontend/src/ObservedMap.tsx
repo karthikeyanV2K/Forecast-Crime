@@ -20,7 +20,7 @@ export type CoverageState="forecast"|"history"|"retained"|"unverified";
 export type CountryStatus=Record<string,CoverageState>;
 export type PlaceReference={id:string;name:string;latitude:number;longitude:number;source_url?:string;coverage_state?:string};
 const PALETTE:Record<CoverageState,string>={forecast:"#24af9c",history:"#6791d1",retained:"#af8b65",unverified:"#43586b"};
-const STATE_LABEL:Record<CoverageState,string>={forecast:"Annual estimate available",history:"Published annual history",retained:"Earlier series retained",unverified:"No verified annual series in current read"};
+const STATE_LABEL:Record<CoverageState,string>={forecast:"Saved estimate available (any supported period)",history:"Published history",retained:"Past or retained saved series",unverified:"No verified series in current read"};
 const validPosition=([lat,lon]:[number,number])=>Number.isFinite(lat)&&Number.isFinite(lon)&&Math.abs(lat)<=90&&Math.abs(lon)<=180;
 const validCell=(c:Cell)=>validPosition([c.lat,c.lon])&&Number.isFinite(c.count)&&c.count>=0&&Array.isArray(c.boundary)&&c.boundary.length>=3&&c.boundary.every(validPosition);
 function ZoomToSelection({source,country,point,units}:{source?:ObservationSource;country:string;point?:PlaceReference;units:MapUnit[]}){
@@ -62,13 +62,15 @@ function MapControls({source,country,point,units}:{source?:ObservationSource;cou
     observer.observe(map.getContainer());
     return()=>observer.disconnect();
   },[map]);
-  return <button type="button" className="map-reset" onClick={()=>{
+  const [wheel,setWheel]=useState(false);
+  useEffect(()=>{if(wheel)map.scrollWheelZoom.enable();else map.scrollWheelZoom.disable();return()=>{map.scrollWheelZoom.disable()}},[map,wheel]);
+  return <div className="map-tools"><button type="button" className="map-reset" onClick={()=>{
     const cells=source?.cells.filter(validCell)||[];
     if(point&&validPosition([point.latitude,point.longitude]))map.setView([point.latitude,point.longitude],9);
     else if(cells.length)map.fitBounds(latLngBounds(cells.map(c=>[c.lat,c.lon])),{padding:[25,25],maxZoom:12});
     else if(country&&units.find(u=>u.code===country))map.setView(units.find(u=>u.code===country)!.center,3);
     else map.setView([15,0],2);
-  }}>Reset view</button>;
+  }}>Reset view</button><button type="button" className="map-wheel" aria-pressed={wheel} onClick={()=>setWheel(v=>!v)}>{wheel?"Disable":"Enable"} wheel zoom</button></div>;
 }
 
 function AggregateCells({sources,forecast,selected,forecastHour}:{sources:ObservationSource[];forecast?:boolean;selected:boolean;forecastHour?:number|null}){
@@ -108,14 +110,14 @@ function WorldLayer({units,status,country,onCountry,coverage}:{units:MapUnit[];s
     const opts={color:selected?"#def5ff":"#263f50",weight:selected?2:.7,fillColor:color,fillOpacity:zoom>=6?.08:coverage?.92:.48};
     return <div key={u.code+u.name+i} style={{display:"contents"}}>{u.polygons.map((ring,j)=><Polygon key={j} positions={ring} pathOptions={opts} eventHandlers={{click}}>
       <Tooltip>{u.name} · {label}</Tooltip>
-      <Popup><strong>{u.name}</strong><br/>{label}<br/><small>National status is not a city or island-level forecast. Map unit boundaries are approximate.</small></Popup>
+      <Popup><strong>{u.name}</strong><br/>{label}<br/><small>Country-level status means at least one loaded series, not a forecast for every city or island. Map unit boundaries are approximate.</small></Popup>
     </Polygon>)}
     {!u.polygons.length&&validPosition(u.center)&&<CircleMarker center={u.center} radius={selected?7:3.5} pathOptions={{color:selected?"#fff":color,fillColor:color,fillOpacity:.9,weight:1}} eventHandlers={{click}}>
       <Tooltip>{u.name} · {label}</Tooltip><Popup><strong>{u.name}</strong><br/>{label}<br/><small>Representative map location, not an incident.</small></Popup>
     </CircleMarker>}
     </div>;
   })}
-  {zoom>=6&&<TileLayer url="https://tile.openstreetmap.org/{z}/{x}/{y}.png" attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' maxZoom={19}/>}
+  {zoom>=6&&units.length>0&&<TileLayer url="https://tile.openstreetmap.org/{z}/{x}/{y}.png" attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' maxZoom={19}/>}
   </>;
 }
 
@@ -129,7 +131,7 @@ export default function ObservedMap({data,selected,forecast,forecastHour=null,co
   return <div className="world-map-container" aria-label="Interactive world geographic coverage map">
     <MapContainer center={[15,0]} zoom={2} minZoom={1} maxZoom={19} scrollWheelZoom={false} style={{height:"100%",width:"100%"}} className="rounded-xl" worldCopyJump>
       <WorldLayer units={units} status={countryStatus} country={country} onCountry={onCountry} coverage={coverage}/>
-      {geometryError&&<TileLayer url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}" attribution="Tiles © Esri" maxZoom={16}/>}
+      {geometryError&&<TileLayer url="https://tile.openstreetmap.org/{z}/{x}/{y}.png" attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' maxZoom={19}/>}
       <ZoomToSelection source={source} country={country} point={point} units={units}/>
       <CoverageMarkers sources={coverage?[]:visible}/>
       <AggregateCells sources={coverage?[]:visible} forecast={forecast} forecastHour={forecastHour} selected={!!source}/>

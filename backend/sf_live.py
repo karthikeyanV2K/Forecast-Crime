@@ -32,14 +32,45 @@ def hourly_counts(dataset, start):
     return series.sort_index(), max(pd.Timestamp(r["latest"]) for r in rows)
 
 
-def history(today):
+def _cached_history(cache, today):
+    try:
+        if cache["day"] != str(today.date()) or len(cache["values"]) != 2:
+            return None
+        start = today - 84 * 24 * H
+        results = []
+        for data in cache["values"]:
+            if not isinstance(data, dict) or not 1 <= len(data) <= 84 * 24:
+                return None
+            if not all(type(v) is int and v >= 0 for v in data.values()):
+                return None
+            series = pd.Series({pd.Timestamp(k): v for k, v in data.items()}).sort_index()
+            if (series.index[0] != start or series.index[-1] < today - 5 * 24 * H
+                    or series.index[-1] >= today or
+                    not series.index.equals(pd.date_range(start, series.index[-1], freq="h"))
+                    or (series.resample("D").sum() == 0).any()):
+                return None
+            results.append(series)
+        return results
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return None
+
+
+def history(today, source_cache=None, cache_saved=None):
     STORE.mkdir(parents=True, exist_ok=True)
     path = STORE / "history.json"
+    if source_cache and source_cache.get("kind") == "sf-aggregates-v1":
+        remote = source_cache.get("history", {})
+        values = _cached_history(remote, today)
+        if values is not None:
+            save(path, remote)
+            return values
     if path.exists():
         cache = json.loads(path.read_text())
-        if cache["day"] == str(today.date()):
-            return [pd.Series({pd.Timestamp(k): v for k, v in data.items()})
-                    for data in cache["values"]]
+        values = _cached_history(cache, today)
+        if values is not None:
+            if cache_saved is not None:
+                cache_saved(dict(kind="sf-aggregates-v1", history=cache))
+            return values
     start = today - 84 * 24 * H
     values = []
     for dataset in (REPORTS, CLOSED):
@@ -51,8 +82,11 @@ def history(today):
         if (totals.resample("D").sum() == 0).any():
             raise ValueError("Missing day in DataSF history")
         values.append(totals)
-    save(path, dict(day=str(today.date()), values=[
-        {k.isoformat(): int(v) for k, v in s.items()} for s in values]))
+    value = dict(day=str(today.date()), values=[
+        {k.isoformat(): int(v) for k, v in s.items()} for s in values])
+    save(path, value)
+    if cache_saved is not None:
+        cache_saved(dict(kind="sf-aggregates-v1", history=value))
     return values
 
 
@@ -103,9 +137,9 @@ def calibrate(predictions, records, reports, now):
     return {name: round(value * results[name]["factor"], 3) for name, value in predictions.items()}, results
 
 
-def refresh():
+def refresh(source_cache=None, cache_saved=None):
     now = local_now()
-    reports, closed = history(now.normalize())
+    reports, closed = history(now.normalize(), source_cache, cache_saved)
     live, latest = hourly_counts(LIVE, now.normalize() - 48 * H)
     now = local_now()
     if not now - 45 * H / 60 <= latest <= now:
