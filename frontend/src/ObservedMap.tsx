@@ -26,7 +26,7 @@ const validCell=(c:Cell)=>validPosition([c.lat,c.lon])&&Number.isFinite(c.count)
 function ZoomToSelection({source,country,point,units}:{source?:ObservationSource;country:string;point?:PlaceReference;units:MapUnit[]}){
   const map=useMap();
   const unit=units.find(u=>u.code===country);
-  const signature=point?.id||source?.source||unit?.code||"all";
+  const signature=point?.id||(source?source.source+":"+source.cells.some(validCell):undefined)||unit?.code||"all";
   useEffect(()=>{
     if(point&&validPosition([point.latitude,point.longitude]))map.setView([point.latitude,point.longitude],9);
     else if(source?.cells.some(validCell))map.fitBounds(latLngBounds(source.cells.filter(validCell).map(c=>[c.lat,c.lon])),{padding:[25,25],maxZoom:12});
@@ -38,7 +38,7 @@ function ZoomToSelection({source,country,point,units}:{source?:ObservationSource
   return null;
 }
 
-function CoverageMarkers({sources}:{sources:ObservationSource[]}){
+function CoverageMarkers({sources,forecast}:{sources:ObservationSource[];forecast?:boolean}){
   const map=useMap();
   const [zoom,setZoom]=useState(map.getZoom());
   useMapEvents({zoomend:()=>setZoom(map.getZoom())});
@@ -50,7 +50,7 @@ function CoverageMarkers({sources}:{sources:ObservationSource[]}){
     return <CircleMarker key={s.source} center={bounds.getCenter()} radius={8}
       pathOptions={{color:"#fff",fillColor:s.state==="retained_after_error"?"#af8b65":"#38bdf8",fillOpacity:.9}}
       eventHandlers={{click:()=>map.fitBounds(bounds,{padding:[25,25],maxZoom:12})}}>
-      <Tooltip>{s.city} · {cells.length} aggregate cells · zoom to inspect</Tooltip>
+      <Tooltip>{s.city} · {cells.length} aggregate cells · {forecast?((s.since||"Unknown date")+" "+(s.forecastHour==null?"daily":String(s.forecastHour).padStart(2,"0")+":00")+" "+(s.timezone||"") ): "reported sample"} · zoom to inspect</Tooltip>
     </CircleMarker>;
   })}</>;
 }
@@ -133,7 +133,7 @@ export default function ObservedMap({data,selected,forecast,forecastHour=null,co
       <WorldLayer units={units} status={countryStatus} country={country} onCountry={onCountry} coverage={coverage}/>
       {geometryError&&<TileLayer url="https://tile.openstreetmap.org/{z}/{x}/{y}.png" attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' maxZoom={19}/>}
       <ZoomToSelection source={source} country={country} point={point} units={units}/>
-      <CoverageMarkers sources={coverage?[]:visible}/>
+      <CoverageMarkers sources={coverage?[]:visible} forecast={forecast}/>
       <AggregateCells sources={coverage?[]:visible} forecast={forecast} forecastHour={forecastHour} selected={!!source}/>
       {coverage&&validPlaces.map(p=><CircleMarker key={p.id} center={[p.latitude,p.longitude]} radius={point?.id===p.id?7:4} pathOptions={{color:"#e2c27a",fillColor:"#e2c27a",fillOpacity:.9,weight:1}}>
         <Tooltip>{p.name} · gazetteer reference</Tooltip>

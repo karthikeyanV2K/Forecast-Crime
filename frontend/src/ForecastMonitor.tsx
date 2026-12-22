@@ -57,7 +57,7 @@ export default function ForecastMonitor() {
   const [loadingCount,setLoadingCount]=useState(0);
   const [selected, setSelected] = useState("all");
   const [mapHour,setMapHour]=useState<number|null>(null);
-  const [followClock,setFollowClock]=useState(false);
+  const [timeMode,setTimeMode]=useState<"next"|"follow"|"manual">("next");
   const [minute,setMinute]=useState(()=>Math.floor(Date.now()/60000));
   useEffect(()=>{const timer=window.setInterval(()=>setMinute(Math.floor(Date.now()/60000)),1000);return()=>window.clearInterval(timer)},[]);
   const [d1Status,setD1Status]=useState<{state:string;cities:Record<string,{state:string;target?:string;published_at?:string}>}|null>(null);
@@ -147,7 +147,7 @@ export default function ForecastMonitor() {
   const global = reads.global?.value;
   const daily = dailySeries(global);
   const hourly=reads["global-hourly"]?.value;
-  const predictedAtlas=useMemo(()=>forecastAtlas(hourly,new Date(minute*60000),followClock?"follow":"manual",mapHour),[hourly,minute,followClock,mapHour]);
+  const predictedAtlas=useMemo(()=>forecastAtlas(hourly,new Date(minute*60000),timeMode,mapHour),[hourly,minute,timeMode,mapHour]);
   const mapSnapshot=mapMode==="forecast"?predictedAtlas:atlas;
   const mapData=useMemo(()=>mapSnapshot&&country?{...mapSnapshot,sources:Object.fromEntries(Object.entries(mapSnapshot.sources).filter(([,v])=>matchesCountry(v,country)))}:mapSnapshot,[mapSnapshot,country]);
   const series: Series[] = [
@@ -175,7 +175,7 @@ export default function ForecastMonitor() {
       if(order.indexOf(state)>order.indexOf(countryStatus[code]||"unverified"))countryStatus[code]=state;
     }
   }
-  const selectSeries = (key:string) => { setAnalysisKey(key); const mapKey=key.split(":")[1]; if (key.startsWith("schedule:")&&hourly?.locations[mapKey]) {setMapMode("forecast");setSelected(mapKey)} else if (atlas?.sources[mapKey]) {setMapMode("observed");setSelected(mapKey)} else if (key.startsWith("unsupported:")) setSelected("all"); };
+  const selectSeries = (key:string) => { setAnalysisKey(key); const mapKey=key.split(":")[1]; if ((key.startsWith("schedule:")||key.startsWith("hourly:"))&&hourly?.locations[mapKey]) {setMapMode("forecast");setSelected(mapKey);setTimeMode("next");setMapHour(null)} else if (atlas?.sources[mapKey]) {setMapMode("observed");setSelected(mapKey)} else if (key.startsWith("unsupported:")) setSelected("all"); };
   const upcoming = [
     c && { name: "Chicago", key: c.target_hour, target: `${shortDate(c.target_hour)} CT`, count: c.expected_incidents, expired: c.expired||targetTiming(c.target_hour,"hourly","America/Chicago",new Date(minute*60000))==="elapsed" },
     s && { name: "San Francisco", key: s.forecast.target, target: `${shortDate(s.forecast.target)} PT`, count: s.forecast.estimates.with_dispatch, expired: s.expired||s.stale||targetTiming(s.forecast.target,"hourly","America/Los_Angeles",new Date(minute*60000))==="elapsed" },
@@ -225,10 +225,10 @@ export default function ForecastMonitor() {
       <div className="monitor-heading"><div><h2>Official report map</h2><p>{mapMode==="forecast"?"Daily / hourly aggregate forecast coverage":mapMode==="coverage"?"Country and territory data availability":"Observed aggregate coverage"}</p></div><span className="monitor-tag">H3 cells</span></div>
       <p className="text-sm text-slate-300">H3 resolution 8, approx. 460 m average cell edge. Zoom to inspect aggregate counts. Uncovered areas are unknown; cells never identify individual incidents.</p>
       {mapMode!=="coverage"&&<label className="map-filter">Map coverage<select value={selected} onChange={e => {setSelected(e.target.value);setCountry("");setPoint(undefined); const key=(mapMode==="forecast"?"schedule:":"daily:")+e.target.value; if (series.some(l=>l.key===key)) setAnalysisKey(key);}}><option value="all">{country?"All saved sources in country":"World map"}</option>{Object.entries(mapData?.sources || {}).map(([key, source]) => <option key={key} value={key}>{source.city}</option>)}</select></label>}
-      <label className="map-filter">Map layer<select value={mapMode} onChange={e=>{setMapMode(e.target.value as "observed"|"forecast"|"coverage");setSelected("all");setMapHour(null);setFollowClock(false)}}><option value="coverage">Global data coverage</option><option value="observed">Published observations</option><option value="forecast">H3 aggregate estimates</option></select></label>
-      {mapMode==="forecast"&&<label className="map-filter">Forecast interval<select value={followClock?"follow":mapHour===null?"daily":String(mapHour)} onChange={e=>{setFollowClock(e.target.value==="follow");setMapHour(e.target.value==="daily"||e.target.value==="follow"?null:Number(e.target.value))}}><option value="follow">Follow each location’s current local hour</option><option value="daily">Latest issued daily total</option>{Array.from({length:24},(_,h)=><option key={h} value={h}>{String(h).padStart(2,"0")}:00 local hour</option>)}</select></label>}
+      <label className="map-filter">Map layer<select value={mapMode} onChange={e=>{setMapMode(e.target.value as "observed"|"forecast"|"coverage");setSelected("all");setMapHour(null);setTimeMode("next")}}><option value="coverage">Global data coverage</option><option value="observed">Published observations</option><option value="forecast">H3 aggregate estimates</option></select></label>
+      {mapMode==="forecast"&&<label className="map-filter">Forecast interval<select value={timeMode!=="manual"?timeMode:mapHour===null?"daily":String(mapHour)} onChange={e=>{const v=e.target.value;setTimeMode(v==="next"||v==="follow"?v:"manual");setMapHour(v==="daily"||v==="follow"||v==="next"?null:Number(v))}}><option value="next">Next local hour (issued H3 schedule)</option><option value="follow">Follow each location’s current local hour</option><option value="daily">Latest issued daily total</option>{Array.from({length:24},(_,h)=><option key={h} value={h}>{String(h).padStart(2,"0")}:00 local hour</option>)}</select></label>}
       {mapMode==="forecast"&&<div className="forecast-timeline" aria-label="Forecast issuance timeline">
-        <p className="monitor-meta">{followClock?"Following current local date and hour; only earlier saved issuances for that hour are shown.":"Browsing the latest saved target date, not current incidents."}</p>
+        <p className="monitor-meta">{timeMode==="next"?"Next local hour at each source. Only already-issued hourly aggregate counts are shown; missing or expired schedules stay unknown.":timeMode==="follow"?"Following current local date and hour; only saved issuances for that hour are shown.":"Browsing the latest saved target date, not current incidents."}</p>
         {Object.entries(mapData?.sources||{}).filter(([key])=>selected==="all"||selected===key).map(([key,v])=><div className="timeline-row" key={key}><strong>{v.city}</strong><span>{v.since||"No target"} {v.forecastHour!=null?String(v.forecastHour).padStart(2,"0")+":00":"daily"} · {v.timezone||"zone unknown"}</span><span>{v.cells.length?`${v.cells.length} issued cells`:"No issued cells for this interval"}</span></div>)}
       </div>}
       {mapMode!=="coverage"&&country&& !Object.values(mapData?.sources||{}).length&&<p className="monitor-warning">No saved map source for the selected country. Coverage is unknown.</p>}
