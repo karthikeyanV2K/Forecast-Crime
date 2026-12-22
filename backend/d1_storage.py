@@ -339,6 +339,16 @@ def refresh_city(client, city, root=ROOT):
     publish_city(client, city, views)
 
 
+def annual_supplements_ready(view, snapshot):
+    """Old releases and transient supplemental outages must bypass weekly reuse."""
+    import singapore_annual
+    if view not in singapore_annual.VIEW_CATEGORIES:
+        return True
+    states = (snapshot or {}).get("source_status") or {}
+    return all(states.get(dataset, {}).get("state") == "validated"
+               for dataset in singapore_annual.DATASETS)
+
+
 def refresh_atlas(client, view, root=ROOT):
     """Publish one independent atlas view; retain prior D1 data on failure."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -372,12 +382,15 @@ def refresh_atlas(client, view, root=ROOT):
         prior = client.snapshot(view)
         check = checks.get(view)
         if (prior and check and prior.get("target_year") == now.year + 1
-                and datetime.fromisoformat(check) > now - timedelta(days=7)):
+                and datetime.fromisoformat(check) > now - timedelta(days=7)
+                and annual_supplements_ready(view, prior)):
             return
         value = official_report.refresh(view, prior, now)
         if value is not prior:
             hourly.save(path, value)
             client.publish([], {view: value})
+        if not annual_supplements_ready(view, value):
+            raise StorageError("Annual supplemental source incomplete; retained available records")
         # Small check receipts avoid rewriting unchanged multi-megabyte
         # national archives on weekly refreshes. No old issuance is deleted.
         checks[view] = now.isoformat()

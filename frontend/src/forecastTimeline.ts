@@ -10,14 +10,21 @@ export function localHour(at: Date, zone?: string) {
     return { day: `${parts.year}-${parts.month}-${parts.day}`, hour:Number(parts.hour) };
   } catch { return undefined; }
 }
-type Mode = "follow" | "manual";
+type Mode = "next" | "follow" | "manual";
 export function forecastSlice(location: HourlyLocation, at: Date, mode: Mode, hour: number|null) {
-  const live = localHour(at,location.timezone);
-  const day=mode==="follow" ? live?.day : location.h3?.target;
-  const selectedHour=mode==="follow" ? live?.hour : hour;
+  // Advance an absolute hour before converting to the source timezone; this
+  // also handles local midnight and spring-forward transitions.
+  const live = localHour(mode==="next"?new Date(at.getTime()+3600000):at,location.timezone);
+  const day=mode!=="manual" ? live?.day : location.h3?.target;
+  const selectedHour=mode!=="manual" ? live?.hour : hour;
   const archive=location.h3_hourly_issued?.find(x=>x.day===day);
   const current=day===location.h3?.target;
-  const cells=Object.entries(location.h3?.cells||{}).flatMap(([h3,c])=>{
+  const issuedAt=archive?.issued_at || (current?location.forecast_day?.issued_at:undefined);
+  // Next-hour estimates require a real issuance that already exists. Never
+  // show stale daily totals or unverified timestamps as upcoming forecasts.
+  const validNext=mode!=="next" || (!!archive && !!issuedAt && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(issuedAt)
+    && Number.isFinite(Date.parse(issuedAt)) && Date.parse(issuedAt)<=at.getTime());
+  const cells=validNext?Object.entries(location.h3?.cells||{}).flatMap(([h3,c])=>{
     // Historical issuance contains values but not historical geometries. Use only
     // matching stable H3 cell identifiers, never substitute today's forecast.
     const count=selectedHour===null ? (current?c.expected:undefined) :
@@ -25,8 +32,8 @@ export function forecastSlice(location: HourlyLocation, at: Date, mode: Mode, ho
       current ? c.hourly_expected?.[selectedHour] : undefined;
     return typeof count==="number"&&Number.isFinite(count)&&count>=0?
       [{h3,count,lat:c.center[0],lon:c.center[1],boundary:c.boundary}]:[];
-  });
-  return {day, hour:selectedHour, cells, issuedAt:archive?.issued_at || (current?location.forecast_day?.issued_at:undefined)};
+  }):[];
+  return {day, hour:selectedHour, cells, issuedAt};
 }
 export function forecastAtlas(snapshot: HourlySnapshot|undefined, at: Date, mode: Mode, hour:number|null): ObservationSnapshot|undefined {
   if (!snapshot) return undefined;
@@ -38,4 +45,25 @@ export function forecastAtlas(snapshot: HourlySnapshot|undefined, at: Date, mode
         since:slice.day,latest_report_date:slice.day,forecastHour:slice.hour,timezone:l.timezone,
         fetched_at:slice.issuedAt,cells:slice.cells}];
     }))};
+}
+
+// Last 12 completed local-hour windows, from the immutable daily schedule ledger.
+// Missing issuances and publication-lagged observations are different states.
+export function recentHourlyRows(archives: {day:string;expected:number[];observed?:number[];issued_at:string}[], at:Date, zone?:string) {
+  const windows=Array.from({length:12},(_,i)=>{
+    const t=new Date(at.getTime()-(12-i)*3600000);
+    const local=localHour(t,zone);
+    return local?{target:local.day+"T"+String(local.hour).padStart(2,"0")+":00:00",local,t}:undefined;
+  }).filter(x=>x!==undefined);
+  return windows.map(({target,local,t})=>{
+    const issue=archives.find(x=>x.day===local.day);
+    const ambiguous=windows.filter(w=>w.target===target).length>1;
+    const issuedAt=issue?.issued_at;
+    const valid=!ambiguous&&!!issuedAt&&/(?:Z|[+-]\d{2}:?\d{2})$/i.test(issuedAt)&&Date.parse(issuedAt)<=t.getTime();
+    const estimate=valid?issue?.expected[local.hour]:undefined;
+    const expected=typeof estimate==="number"&&Number.isFinite(estimate)&&estimate>=0?estimate:null;
+    const result=expected===null?undefined:issue?.observed?.[local.hour];
+    const observed=typeof result==="number"&&Number.isFinite(result)&&result>=0?result:null;
+    return {target,label:target.slice(5,16).replace("T"," "),expected,observed,error:expected!==null&&observed!==null?observed-expected:null};
+  });
 }

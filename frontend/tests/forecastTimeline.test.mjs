@@ -20,3 +20,24 @@ test("manual mode reads requested latest issued interval; zero is real data",()=
  assert.equal(forecastSlice(location,now,"manual",null).cells[0].count,100);
  assert.equal(forecastSlice(location,new Date("2026-12-20T06:00:00Z"),"follow",null).cells[0].count,0);
 });
+test("next hour follows each local timezone and midnight, never uses expired schedule",()=>{
+ const issued={...location,h3_hourly_issued:[...location.h3_hourly_issued,{day:"2026-12-21",issued_at:"2026-12-20T12:00:00Z",expected:{abc:geometry.hourly_expected,def:geometry.hourly_expected}}]};
+ const beforeMidnight=new Date("2026-12-21T05:40:00Z");
+ const next=forecastSlice(issued,beforeMidnight,"next",null);
+ assert.equal(next.day,"2026-12-21");assert.equal(next.hour,0);assert.equal(next.cells.length,2);
+ assert.equal(forecastSlice(issued,new Date("2026-12-22T17:00:00Z"),"next",null).cells.length,0);
+ assert.equal(forecastSlice(location,beforeMidnight,"next",null).cells.length,0);
+ assert.equal(forecastSlice({...issued,h3_hourly_issued:issued.h3_hourly_issued.map(x=>({...x,issued_at:"2026-12-22T00:00:00Z"}))},beforeMidnight,"next",null).cells.length,0);
+});
+test("next local hour skips daylight-saving spring-forward nonexistent hour",()=>{
+ const at=new Date("2026-03-08T07:30:00Z");
+ assert.equal(localHour(new Date(at.getTime()+3600000),"America/Chicago").hour,3);
+});
+test("12-hour comparison preserves pending and distinguishes no issue from reported zero",async()=>{
+ const {recentHourlyRows}=await import("../src/forecastTimeline.ts");
+ const rows=recentHourlyRows([{day:"2026-12-20",issued_at:"2026-12-19T13:00:00Z",expected:Array(24).fill(2),observed:Array(24).fill(0)}],new Date("2026-12-20T17:05:00Z"),"America/Chicago");
+ assert.equal(rows.length,12);assert.equal(rows[0].expected,null);assert.equal(rows[0].observed,null);
+ assert.equal(rows.at(-1).target,"2026-12-20T10:00:00");assert.equal(rows.at(-1).observed,0);assert.equal(rows.at(-1).error,-2);
+ const pending=recentHourlyRows([{day:"2026-12-20",issued_at:"2026-12-19T13:00:00Z",expected:Array(24).fill(2)}],new Date("2026-12-20T17:05:00Z"),"America/Chicago");
+ assert.equal(pending.at(-1).expected,2);assert.equal(pending.at(-1).observed,null);assert.equal(pending.at(-1).error,null);
+});
