@@ -143,7 +143,8 @@ class Storage:
                      {"version": 1, "generated_at": datetime.now(timezone.utc).isoformat(), "value": value})
 
     def snapshot(self, view):
-        if view not in PATHS:
+        from hourly_archive import ARCHIVE_KEY
+        if view not in PATHS and not ARCHIVE_KEY.fullmatch(view):
             raise StorageError("Unsupported atlas view")
         response = self.request("GET", "/api/storage/view?" + urlencode({"view": view}))
         if "snapshot" not in response:
@@ -198,8 +199,9 @@ class Storage:
             raise StorageError("Storage publish acknowledgement differs")
         for item in archive:
             self.verify_issuance(item)
+        from hourly_archive import ARCHIVE_KEY
         for view, expected in views.items():
-            saved = self.request("GET", "/api/hourly/" + view, private=False)
+            saved = self.snapshot(view) if ARCHIVE_KEY.fullmatch(view) else self.request("GET", "/api/hourly/" + view, private=False)
             if view in {"latest", "sf"}:
                 saved.pop("expired", None)
                 if view == "sf":
@@ -405,6 +407,26 @@ def refresh_atlas(client, view, root=ROOT):
         value=global_hourly.refresh(prior,now)
         if not any(s["state"]=="forecast_available" for s in value["locations"].values()):
             raise StorageError("No verified complete hourly source; earlier snapshot retained")
+        # At most one monthly count partition per city is committed each run.
+        # A failed historical write must not block a usable current forecast.
+        from hourly_archive import archive_plan, fingerprint
+        plan=archive_plan(value,now)
+        if plan:
+            try:
+                payloads={}
+                for partition_view,(_,_,_,payload) in plan.items():
+                    previous=client.snapshot(partition_view)
+                    # Do not drop older validated days when the rolling year moves.
+                    payload["days"]=dict(sorted({**(previous or {}).get("days",{}),**payload["days"]}.items()))
+                    if not previous or fingerprint(previous.get("days",{}))!=fingerprint(payload["days"]):
+                        payloads[partition_view]=payload
+                if payloads:client.publish([],payloads)
+                for partition_view,(key,month,sha,_) in plan.items():
+                    value["locations"][key]["archive_months"][month]=sha
+                    value["locations"][key]["history_archive_status"]["partition_state"]="verified"
+            except StorageError:
+                for key,_,_,_ in plan.values():
+                    value["locations"][key]["history_archive_status"]["partition_state"]="pending_storage_retry"
         hourly.save(path,value)
     elif view == "global":
         import global_daily

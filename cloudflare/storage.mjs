@@ -4,6 +4,20 @@ import { REGIONAL_VIEWS, AUDIT_VIEWS, COVERAGE_SCHEMA, getCoverage, summarizeCov
 // account credentials, or archive mutation operations to HTTP clients.
 const VIEWS = new Set(["latest", "sf", "verified", "backtest", "issued", "headlines", "regions", "observed", "global", "national-homicide", "national-violent", "national-property", "national-corruption", "national-trafficking", "national-environment", "national-rate", "national-index", "global-hourly", ...REGIONAL_VIEWS]);
 const ATLAS_VIEWS = new Set(["headlines", "regions", "observed", "global", "national-homicide", "national-violent", "national-property", "national-corruption", "national-trafficking", "national-environment", "national-rate", "national-index", "global-hourly", ...REGIONAL_VIEWS]);
+const HISTORY_KEY = /^hourly-history:(chicago|sanfrancisco|seattle|dallas|boston|austin|newyork|toronto):(\d{4}-(?:0[1-9]|1[0-2]))$/;
+const archiveView = view => typeof view === "string" && HISTORY_KEY.test(view);
+const privateView = view => VIEWS.has(view) || archiveView(view);
+function validHistory(view,value) {
+  const match=HISTORY_KEY.exec(view);
+  if(!match||!object(value)||value.source!==match[1]||value.month!==match[2]
+    ||value.schema!=="city-hour-count-v1"||typeof value.fetched_at!=="string"||!Number.isFinite(Date.parse(value.fetched_at))
+    ||!object(value.days)||Object.keys(value).some(k=>!["source","month","fetched_at","schema","days"].includes(k)))return false;
+  const rows=Object.entries(value.days);
+  return rows.length>0&&rows.length<=31&&rows.every(([day,v])=>day.startsWith(match[2]+"-")
+    && /^\d{4}-\d{2}-\d{2}$/.test(day)&&Number.isFinite(Date.parse(day+"T00:00:00Z"))
+    && new Date(day+"T00:00:00Z").toISOString().slice(0,10)===day
+    &&Array.isArray(v)&&v.length===24&&v.every(n=>Number.isSafeInteger(n)&&n>=0)&&v.some(n=>n>0));
+}
 const CITIES = new Set(["chicago", "sf"]);
 const KEY = /^\d{8}-\d{2}\.json$/;
 const MAX_BODY = 1_800_000;
@@ -95,7 +109,7 @@ async function digest(text) {
 // UTF-8 JSON. The old plain-text format remains readable without migration.
 const ATLAS_BUDGET = 400_000_000;
 const COMPRESSED_VIEWS = new Set(["global", "global-hourly", "regions", ...REGIONAL_VIEWS]);
-const compactView = view => COMPRESSED_VIEWS.has(view) || view.startsWith("national-");
+const compactView = view => COMPRESSED_VIEWS.has(view) || view.startsWith("national-") || archiveView(view);
 async function pack(payload) {
   if (encoder.encode(payload).length < 4096) return payload;
   const stream = new Blob([payload]).stream().pipeThrough(new CompressionStream("gzip"));
@@ -264,7 +278,7 @@ async function saveInputCache(request, db, city) {
 async function publish(request, db) {
   let body;
   try { body = await readBody(request); } catch { return json({ error: "Invalid or oversized JSON" }, 400); }
-  if (!object(body) || !Array.isArray(body.archive) || body.archive.length > 30 || !object(body.views) || Object.keys(body.views).some(v => !VIEWS.has(v)) || !body.archive.every(validArchive)) {
+  if (!object(body) || !Array.isArray(body.archive) || body.archive.length > 30 || !object(body.views) || Object.keys(body.views).some(v => !privateView(v)) || !body.archive.every(validArchive)) {
     return json({ error: "Invalid aggregate forecast batch" }, 400);
   }
   if (["verified", "backtest", "issued"].some(view => view in body.views) && !body.views.latest) return json({ error: "Chicago scoring views require their forecast snapshot" }, 400);
@@ -272,6 +286,7 @@ async function publish(request, db) {
     if (view === "latest" && !validArchive({ city: "chicago", key: archiveKey(value?.target_hour), value })) return json({ error: "Invalid Chicago snapshot" }, 400);
     if (view === "sf" && !validArchive({ city: "sf", key: archiveKey(value?.forecast?.target), value: value?.forecast })) return json({ error: "Invalid San Francisco snapshot" }, 400);
     if (!object(value) && !Array.isArray(value)) return json({ error: "Invalid snapshot" }, 400);
+    if (archiveView(view) && !validHistory(view,value)) return json({error:"Invalid monthly count partition"},400);
     if (REGIONAL_VIEWS.includes(view) && (!object(value.locations) || typeof value.fetched_at !== "string"
         || !Number.isFinite(Date.parse(value.fetched_at)))) return json({error:"Invalid regional snapshot"},400);
     if (view === "latest" || view === "sf") {
@@ -303,7 +318,7 @@ async function publish(request, db) {
   for (const [view, value] of Object.entries(body.views)) {
     const payload = serialize(value);
     const rank = view === "sf" ? sf : ["latest", "verified", "backtest", "issued"].includes(view) ? chicago :
-      ATLAS_VIEWS.has(view) && typeof value.fetched_at === "string" && Number.isFinite(Date.parse(value.fetched_at))
+      (ATLAS_VIEWS.has(view) || archiveView(view)) && typeof value.fetched_at === "string" && Number.isFinite(Date.parse(value.fetched_at))
         ? new Date(value.fetched_at).toISOString() : "";
     if (encoder.encode(payload).length > MAX_ENTRY) return json({ error: "Oversized snapshot" }, 413);
     const sha = await digest(payload);
@@ -486,7 +501,7 @@ export async function storageResponse(request, env) {
       }
       if (path === "/api/storage/view" && request.method === "GET") {
         const view = url.searchParams.get("view");
-        if (!VIEWS.has(view)) return json({ error: "Invalid snapshot view" }, 400);
+        if (!privateView(view)) return json({ error: "Invalid snapshot view" }, 400);
         const row = await db.prepare("SELECT p.payload, s.sha256 FROM forecast_snapshot s JOIN forecast_payload p ON s.sha256=p.sha256 WHERE s.view=? ORDER BY s.rank_key DESC, s.id DESC LIMIT 1").bind(view).first();
         return json({ snapshot: await checkedSnapshot(row) || null });
       }
@@ -561,6 +576,7 @@ export async function storageResponse(request, env) {
     return null;
   }
   const view = path.startsWith("/api/hourly/") ? path.slice("/api/hourly/".length) : "";
+  if (archiveView(view)) return json({error:"Private archive"},404);
   if (!VIEWS.has(view) || !["GET", "HEAD"].includes(request.method) || !env.FORECAST_DB) return null;
   try {
     const row = await env.FORECAST_DB.prepare("SELECT p.payload, s.sha256 FROM forecast_snapshot s JOIN forecast_payload p ON s.sha256=p.sha256 WHERE s.view=? ORDER BY s.rank_key DESC, s.id DESC LIMIT 1").bind(view).first();
