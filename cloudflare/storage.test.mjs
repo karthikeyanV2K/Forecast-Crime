@@ -477,3 +477,20 @@ test("public D1 status directly verifies both snapshots against immutable archiv
   assert.equal(state.state,"incomplete");
   assert.equal(state.cities.sf.state,"archive_missing_or_mismatch");
 });
+
+test("monthly count partitions are authenticated, validated, ranked, and immutable",async()=>{
+ const {call,sql}=fixture();await call("/api/storage/init","POST",{});
+ const view="hourly-history:chicago:2026-08";
+ const one={source:"chicago",month:"2026-08",schema:"city-hour-count-v1",fetched_at:"2026-12-20T12:00:00Z",days:{"2026-08-01":Array(24).fill(1)}};
+ const two={...one,fetched_at:"2026-12-21T12:00:00Z",days:{"2026-08-01":Array(24).fill(2)}};
+ const save=v=>call("/api/storage/publish","POST",{archive:[],views:{[view]:v}});
+ assert.equal((await save(one)).status,200);assert.equal((await save(two)).status,200);
+ assert.equal((await save({...one,days:{"2026-08-32":Array(24).fill(1)}})).status,400);
+ assert.equal((await save({...one,days:{"2026-08-01":Array(24).fill(-1)}})).status,400);
+ assert.equal((await call("/api/hourly/"+view,"GET",undefined,false)).status,404);
+ assert.equal((await call("/api/storage/view?view="+view,"GET",undefined,false)).status,401);
+ const row=(await (await call("/api/storage/view?view="+view)).json()).snapshot;
+ assert.deepEqual(JSON.parse(row.payload),two);
+ assert.equal(sql.prepare("SELECT count(*) AS n FROM forecast_snapshot WHERE view=?").get(view).n,2);
+ assert.throws(()=>sql.prepare("DELETE FROM forecast_snapshot WHERE view=?").run(view),/immutable snapshot/);
+});

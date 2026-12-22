@@ -39,7 +39,8 @@ def fetch_hours(start,end,request=td.query):
     return vectors
 
 def source(prior,now,fetch=fetch_hours):
-    from global_hourly import fit,predict,regular_day,TRAIN,TEST
+    from global_hourly import fit,predict,regular_day,TRAIN,TEST,issued_before_day,reconcile
+    from hourly_archive import merge_history
     today=now.astimezone(ZONE).date();target=today+timedelta(days=1)
     end=today-timedelta(days=LAG);start=end-timedelta(days=TRAIN+2*(LAG+1)+TEST+CALIBRATION_DAYS+7)
     base={"name":"Toronto","country":"Canada","country_code":"CA","timezone":"America/Toronto","source_url":td.LAYER,
@@ -70,7 +71,7 @@ def source(prior,now,fetch=fetch_hours):
         issued=[dict(i) for i in prior.get("issued_days",[])]
         for item in issued:
             d=date.fromisoformat(item["day"])
-            if d in days:item["observed"]=v(d)
+            if d in days and issued_before_day(item,d,ZONE):reconcile(item,v(d),now)
         if not any(i["day"]==target.isoformat() for i in issued):
             issued.append({"day":target.isoformat(),"expected":expected,"baseline":baseline,"issued_at":now.isoformat(),"model":MODEL,
                            "selected":"weekday" if selected else "mean",**({"interval":interval} if interval else {})})
@@ -79,7 +80,10 @@ def source(prior,now,fetch=fetch_hours):
                  for item in issued if "observed" in item for h,p in enumerate(item["expected"])]
         backtest=[{"target":f'{d.isoformat()}T{h:02d}:00:00',"expected":round((p if selected else bp)[h],3),"observed":a[h]}
                   for d,p,bp,a in replay for h in range(24)]
-        return {**base,"state":"forecast_available","trained_at":now.isoformat(),"through":days[-1].isoformat(),
+        archive=merge_history(prior.get("history_archive",{}),{d.isoformat():v(d) for d in days},end,str(ZONE))
+        return {**base,"history_archive":archive,"archive_months":dict(prior.get("archive_months",{})),
+                "history_archive_status":{"state":"recent_validated","days":len(archive),"first":min(archive,default=None),
+                    "last":max(archive,default=None),"retention_days":365},"state":"forecast_available","trained_at":now.isoformat(),"through":days[-1].isoformat(),
                 "source_rows":sum(sum(vectors[d]) for d in dates),"valid_time_rows":sum(sum(vectors[d]) for d in dates),"geocoded_rows":0,
                 "forecast_day":current,"forecast":{"target":target.isoformat()+"T00:00:00","expected":current["expected"][0],"observed":None,
                 **({"interval":current["interval"]} if "interval" in current else {})},"issued_days":issued,"issued":history[-48:],

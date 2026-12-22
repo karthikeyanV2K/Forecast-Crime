@@ -111,10 +111,10 @@ def test_hourly_band_attached_to_new_issue_only_when_enough_reconciled_history()
     end=NOW.astimezone(zone).date()-timedelta(days=hourly.LAG)
     dates=[end-timedelta(days=i) for i in range(CALIBRATION_DAYS+3,0,-1)]
     rows=[{"day":d.isoformat(),"issued_at":(d-timedelta(days=1)).isoformat()+"T12:00:00+00:00",
-           "expected":[2]*24,"baseline":[2]*24,"model":hourly.MODEL} for d in dates if hourly.regular_day(d,zone)]
-    result=hourly.source("chicago",{"issued_days":rows},NOW,records)
+           "expected":[2]*24,"baseline":[2]*24,"model":"lagged-city-hour-count-v3"} for d in dates if hourly.regular_day(d,zone)]
+    result=hourly.source("chicago",{"issued_days":rows},NOW,records,extend_history=True)
     band=result["forecast_day"]["interval"]
     assert band["calibration_days"]==CALIBRATION_DAYS and band["radius"]==1
     assert result["forecast"]["interval"]==band
-    retry=hourly.source("chicago",result,NOW+timedelta(hours=1),records)
+    retry=hourly.source("chicago",result,NOW+timedelta(hours=1),records,extend_history=True)
     assert retry["forecast_day"]==result["forecast_day"]

@@ -41,3 +41,14 @@ test("12-hour comparison preserves pending and distinguishes no issue from repor
  const pending=recentHourlyRows([{day:"2026-12-20",issued_at:"2026-12-19T13:00:00Z",expected:Array(24).fill(2)}],new Date("2026-12-20T17:05:00Z"),"America/Chicago");
  assert.equal(pending.at(-1).expected,2);assert.equal(pending.at(-1).observed,null);assert.equal(pending.at(-1).error,null);
 });
+test("reject issuance published after exact target hour start",async()=>{
+ const {recentHourlyRows,localHourStart}=await import("../src/forecastTimeline.ts");
+ assert.equal(localHourStart(new Date("2026-12-20T17:05:14Z"),"Asia/Kolkata").toISOString(),"2026-12-20T16:30:00.000Z");
+ const rows=recentHourlyRows([{day:"2026-12-20",issued_at:"2026-12-20T16:03:00Z",expected:Array(24).fill(2)}],now,"America/Chicago");
+ assert.equal(rows.at(-1).expected,null);
+});
+test("archived H3 cells absent from today's geometry remain visible",()=>{
+ const archived={...location,h3:{target:"2026-12-21",cells:{def:geometry}},h3_geometry:{abc:geometry}};
+ const slice=forecastSlice(archived,now,"follow",null);
+ assert.equal(slice.cells.length,1);assert.equal(slice.cells[0].h3,"abc");
+});

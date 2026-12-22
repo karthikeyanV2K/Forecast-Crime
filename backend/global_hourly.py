@@ -15,6 +15,8 @@ import math
 import h3
 from forecast_learning import scores, cell_scores, count
 from forecast_intervals import issued_hourly_band
+from hourly_archive import partitions,merge_history,backfill_window
+from hourly_models import benchmark as benchmark_city
 
 LAG = 14
 DAYS = 84
@@ -47,6 +49,9 @@ def request(url, params):
     if len(raw)>4_000_000: raise ValueError("response cap")
     return json.loads(raw)
 
+class PartitionBudgetExceeded(ValueError):
+    pass
+
 def download(key,start,end):
     _,_,_,host,dataset,ident,stamp,clock,lat,lon=SOURCES[key]
     if key=="boston":
@@ -57,7 +62,8 @@ def download(key,start,end):
         rows=request(url,{"$select":"count(*) AS n","$where":where})
         return int(rows[0]["n"])
     expected=total()
-    if not 0<expected<=CAP: raise ValueError("empty or over-budget source")
+    if expected>CAP: raise PartitionBudgetExceeded("source partition exceeds row budget")
+    if expected<=0: raise ValueError("empty source partition")
     fields=[ident,stamp]+([lat,lon] if lat and lon else [])+([clock] if clock else [])
     rows=[]; seen=set()
     for offset in range(0,expected,PAGE):
@@ -81,7 +87,8 @@ def download_boston(start,end):
         return result["result"]["records"]
     def count():return int(sql(f'SELECT COUNT(*) AS n FROM "{dataset}" WHERE {where}')[0]["n"])
     n=count()
-    if not 0<n<=CAP:raise ValueError("empty or over-budget source")
+    if n>CAP:raise PartitionBudgetExceeded("source partition exceeds row budget")
+    if n<=0:raise ValueError("empty source partition")
     rows=[];seen=set()
     for offset in range(0,n,PAGE):
         page=sql(f'SELECT "{ident}","{stamp}","{lat}","{lon}" FROM "{dataset}" WHERE {where} ORDER BY "{ident}" LIMIT {PAGE} OFFSET {offset}')
@@ -145,6 +152,52 @@ def aggregate(key,rows,start,end):
     reconciled=set() if unknown_time_day else set(regular)-incomplete_time_days
     return regular,hours,cells,cell_hours,valid,geocoded,reconciled
 
+def aggregate_partitions(key,start,end,fetch,*,keep_cells=True):
+    """Split only on explicit provider row budget. Never pool raw records."""
+    days=[]; hours=defaultdict(Counter); cells=defaultdict(Counter); cell_hours=defaultdict(Counter)
+    valid=geo=total=0; reconciled=set(); uncertain_partition=False
+    def ingest(a,b):
+        nonlocal valid,geo,total,uncertain_partition
+        try:
+            rows=fetch(key,a,b)
+        except PartitionBudgetExceeded:
+            if (b-a).days<=1:raise
+            middle=a+timedelta(days=(b-a).days//2)
+            ingest(a,middle);ingest(middle,b);return
+        d,h,c,ch,v,g,r=aggregate(key,rows,a,b)
+        days.extend(d);hours.update(h)
+        if keep_cells:cells.update(c);cell_hours.update(ch)
+        valid+=v;geo+=g;total+=len(rows);reconciled.update(r)
+        # An unlocalizable timestamp can invalidate more than one day.
+        if d and not r:uncertain_partition=True
+    for a,b in partitions(start,end):ingest(a,b)
+    return days,hours,cells,cell_hours,valid,geo,set() if uncertain_partition else reconciled,total
+
+
+def issuance_geometry(archives):
+    """Geometry is derived from the frozen stable H3 IDs, not today's cells."""
+    result={}
+    for item in archives:
+        for cell in item.get("expected",{}):
+            if h3.is_valid_cell(cell) and h3.get_resolution(cell)==8:
+                result[cell]={"center":h3.cell_to_latlng(cell),"boundary":h3.cell_to_boundary(cell)}
+    return result
+
+
+def reconcile(item,observed,now):
+    # Timestamp indicates when a new observation/revision was actually saved.
+    if item.get("observed")!=observed or not item.get("observed_at"):
+        item.update(observed=observed,observed_at=now.isoformat())
+    item["observed_complete"]=True
+
+
+def issued_before_day(item,day,zone):
+    try:
+        stamp=datetime.fromisoformat(item["issued_at"])
+        return stamp.tzinfo is not None and stamp<datetime.combine(day,datetime.min.time(),zone)
+    except (KeyError,TypeError,ValueError):return False
+
+
 def predict(train,target,vector):
     same=[d for d in train if d.weekday()==target.weekday()]
     return [mean(v) for v in zip(*(vector(d) for d in same))]
@@ -166,7 +219,7 @@ def fit(days,target,vector,lag=LAG):
     expected=predict(train,target,vector) if selected else [mean(v) for v in zip(*(vector(d) for d in train))]
     return [round(n,3) for n in expected],round(b,4),round(a,4),selected,replay
 
-def source(key,prior,now,fetch=download):
+def source(key,prior,now,fetch=download,*,extend_history=False):
     name,country,zone,host,dataset,*_=SOURCES[key]
     z=ZoneInfo(zone); today=now.astimezone(z).date()
     target=today+timedelta(days=1); end=today-timedelta(days=LAG); start=end-timedelta(days=DAYS)
@@ -174,21 +227,53 @@ def source(key,prior,now,fetch=download):
           "count_unit":"provider records by local occurrence time","frequency":"hourly","assumed_reporting_lag_days":LAG}
     try:
         if not regular_day(target,z): raise ValueError("DST transition target")
-        rows=fetch(key,start,end)
-        days,hours,cells,cell_hours,valid,geo,reconciled=aggregate(key,rows,start,end)
+        days,hours,cells,cell_hours,valid,geo,reconciled,total=aggregate_partitions(key,start,end,fetch)
         v=lambda d:[hours[d][h] for h in range(24)]
+        # Keep only complete aggregate city-hour vectors; current source revisions
+        # replace old counts, but incomplete windows never produce invented zeros.
+        prior_history={k:x for k,x in prior.get("history_archive",{}).items() if k<start.isoformat()}
+        fresh={d.isoformat():v(d) for d in reconciled}
+        history_archive=merge_history(prior_history,fresh,end,zone)
+        archive_state="recent_validated"
+        if extend_history:
+            window=backfill_window(history_archive,start,end)
+            if window:
+                try:
+                    _,old_hours,_,_,_,_,old_complete,_=aggregate_partitions(key,*window,fetch,keep_cells=False)
+                    a,b=window
+                    required={a+timedelta(days=i) for i in range((b-a).days) if regular_day(a+timedelta(days=i),z)}
+                    if old_complete!=required:raise ValueError("incomplete historical partition")
+                    older={d.isoformat():[old_hours[d][h] for h in range(24)] for d in old_complete}
+                    history_archive=merge_history(history_archive,fresh,end,zone,older)
+                    archive_state="backfilled" if older else "older_window_unverified"
+                except (ValueError,KeyError,TypeError,OSError,TimeoutError):
+                    archive_state="older_window_unavailable"
+            else:archive_state="rolling_year_boundary"
+        # Keep original baseline model as fallback if advanced fitting is unavailable.
         schedule,b,c,selected,replay=fit(days,target,v)
+        model=MODEL; choice="weekday" if selected else "mean"
+        baseline=[round(mean(n),3) for n in zip(*(v(d) for d in days[-TRAIN:]))]
+        benchmark_meta={"state":"legacy_fallback"}
+        try:
+            model_days=[date.fromisoformat(k) for k in history_archive]
+            report=benchmark_city(model_days,target,lambda d:history_archive[d.isoformat()],LAG)
+            schedule,baseline,model,choice=report["expected"],report["baseline"],report["model"],report["selected"]
+            b,c=report["holdout_mae"]["mean"],report["holdout_mae"][choice]
+            benchmark_meta={k:x for k,x in report.items() if k not in ("expected","baseline","replay")}
+            benchmark_meta.update(state="retrospective_holdout",replay=report["replay"])
+        except (ValueError,ArithmeticError,RuntimeError):
+            pass
         # One immutable 24-hour issuance per target day. Prior target values are
         # retained, only matching published outcomes may be added or revised.
         issued=[dict(item) for item in prior.get("issued_days",[])]
         for item in issued:
             d=date.fromisoformat(item["day"])
-            if d in reconciled: item.update(observed=v(d),observed_complete=True)
+            if d in reconciled and issued_before_day(item,d,z): reconcile(item,v(d),now)
         if not any(i["day"]==target.isoformat() for i in issued):
-            interval=issued_hourly_band(issued,MODEL,end-timedelta(days=1),z)
+            interval=issued_hourly_band(issued,model,end-timedelta(days=1),z)
             issued.append({"day":target.isoformat(),"expected":schedule,"issued_at":now.isoformat(),
-                           "baseline":[round(mean(n),3) for n in zip(*(v(d) for d in days[-TRAIN:]))],
-                           "model":MODEL,"selected":"weekday" if selected else "mean",
+                           "baseline":baseline,"model":model,"selected":choice,
+                           "benchmark":{k:x for k,x in benchmark_meta.items() if k!="replay"},
                            **({"interval":interval} if interval else {})})
         current=next(i for i in issued if i["day"]==target.isoformat())
         ref=current.get("baseline")
@@ -212,8 +297,8 @@ def source(key,prior,now,fetch=download):
         previous_hex=[dict(i) for i in prior.get("h3_issued",[])]
         for item in previous_hex:
             d=date.fromisoformat(item["day"])
-            if d in reconciled and sum(cells[d].values()) == sum(hours[d].values()):
-                item["observed"]={cell:cells[d][cell] for cell in item["expected"]}
+            if d in reconciled and issued_before_day(item,d,z) and sum(cells[d].values()) == sum(hours[d].values()):
+                reconcile(item,{cell:cells[d][cell] for cell in item["expected"]},now)
         if hexes and not any(i["day"]==target.isoformat() for i in previous_hex):
             previous_hex.append({"day":target.isoformat(),"expected":{cell:m["expected"] for cell,m in hexes.items()},
                                  "baseline":{cell:m["baseline"] for cell,m in hexes.items()},
@@ -241,8 +326,8 @@ def source(key,prior,now,fetch=download):
         hourly_hex=[dict(i) for i in prior.get("h3_hourly_issued",[])]
         for item in hourly_hex:
             d=date.fromisoformat(item["day"])
-            if d in reconciled and sum(cells[d].values()) == sum(hours[d].values()):
-                item["observed"]={cell:[cell_hours[d][(cell,h)] for h in range(24)] for cell in item["expected"]}
+            if d in reconciled and issued_before_day(item,d,z) and sum(cells[d].values()) == sum(hours[d].values()):
+                reconcile(item,{cell:[cell_hours[d][(cell,h)] for h in range(24)] for cell in item["expected"]},now)
         if cell_schedules and not any(i["day"]==target.isoformat() for i in hourly_hex):
             hourly_hex.append({"day":target.isoformat(),"expected":{cell:m["expected"] for cell,m in cell_schedules.items()},
                                "baseline":{cell:m["baseline"] for cell,m in cell_schedules.items()},"issued_at":now.isoformat()})
@@ -261,17 +346,22 @@ def source(key,prior,now,fetch=download):
         backtest=[]
         for t,p,bp,a in replay:
             backtest.extend({"target":f'{t.isoformat()}T{h:02d}:00:00',"expected":round((p if selected else bp)[h],3),"observed":a[h]} for h in range(24))
+        if benchmark_meta.get("replay"):backtest=benchmark_meta["replay"]
         return {**base,"state":"forecast_available","trained_at":now.isoformat(),"through":days[-1].isoformat(),
-                "source_rows":len(rows),"valid_time_rows":valid,"geocoded_rows":geo,"reconciled_time_days":len(reconciled),"forecast_day":current,
+                "history_archive":history_archive,"archive_months":dict(prior.get("archive_months",{})),"history_archive_status":{"state":archive_state,"days":len(history_archive),
+                    "first":min(history_archive,default=None),"last":max(history_archive,default=None),"retention_days":365},
+                "source_rows":total,"valid_time_rows":valid,"geocoded_rows":geo,"reconciled_time_days":len(reconciled),"forecast_day":current,
                 "forecast":{"target":target.isoformat()+"T00:00:00","expected":current["expected"][0],"observed":None,
                             **({"interval":current["interval"]} if "interval" in current else {})},
                 "issued_days":issued[-CITY_LEDGER_DAYS:],"issued":history[-48:],
-                "metrics":{"model":MODEL,"training_days":TRAIN,"backtest_days":TEST,"baseline_mae":b,"candidate_mae":c,
+                "metrics":{"model":current.get("model",MODEL),"training_days":current.get("benchmark",{}).get("training_days",TRAIN),
+                           "backtest_days":benchmark_meta.get("holdout_days",TEST),"baseline_mae":b,"candidate_mae":c,
+                           "selected":current.get("selected"),"benchmark":{k:x for k,x in benchmark_meta.items() if k!="replay"},
                            "recent_backtest":backtest[-24:],**baseline_metadata,
-                           "expected":current["expected"][0],"comparison_kind":"lag-matched retrospective model selection; independent prospective scoring reported separately; publication vintages unavailable"},
+                           "expected":current["expected"][0],"comparison_kind":"lag-matched retrospective selection and holdout; independent prospective scoring reported separately; publication vintages unavailable"},
                 "h3":{"resolution":8,"frequency":"day","target":target.isoformat(),"state":"forecast_available" if hexes else "insufficient_geocoded_history",
                       "cells":hexes,"coverage":"selected geocoded provider records only; scoring requires all records geocoded on the target day; no individual or exact-location forecast"},
-                "h3_issued":previous_hex,"h3_hourly_issued":hourly_hex,
+                "h3_issued":previous_hex,"h3_hourly_issued":hourly_hex,"h3_geometry":issuance_geometry(hourly_hex),
                 "prospective":scores(issued[-CITY_LEDGER_DAYS:]),
                 "h3_prospective":cell_scores(previous_hex),
                 "h3_hourly_prospective":cell_scores(hourly_hex,hourly=True)}
@@ -282,7 +372,7 @@ def source(key,prior,now,fetch=download):
 def refresh(prior=None,now=None,fetch=download,toronto_fetch=None):
     now=now or datetime.now(timezone.utc); old=(prior or {}).get("locations",{})
     with ThreadPoolExecutor(max_workers=2) as pool:
-        values=list(pool.map(lambda k:source(k,old.get(k,{}),now,fetch),SOURCES))
+        values=list(pool.map(lambda k:source(k,old.get(k,{}),now,fetch,extend_history=fetch is download),SOURCES))
     from toronto_hourly import source as toronto_source
     locations=dict(zip(SOURCES,values))
     locations["toronto"]=toronto_source(old.get("toronto",{}),now,**({"fetch":toronto_fetch} if toronto_fetch is not None else {}))
