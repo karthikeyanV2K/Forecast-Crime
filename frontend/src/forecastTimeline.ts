@@ -83,3 +83,19 @@ export function recentHourlyRows(archives: {day:string;expected:number[];observe
     return {target,label:target.slice(5,16).replace("T"," "),expected,observed,error:expected!==null&&observed!==null?observed-expected:null};
   });
 }
+
+// Public timeline uses the same immutable city schedule ledger as scoring.
+// Every requested future hour has a row, even if an issuance is missing.
+export function upcomingHourlyRows(archives: {day:string;expected:number[];issued_at:string;interval?:{radius:number;nominal_coverage:number;method:string}}[], at:Date, zone?:string, hours=24) {
+  const start=localHourStart(at,zone);
+  if(!start)return [];
+  return Array.from({length:Math.min(24,Math.max(0,hours))},(_,i)=>{
+    const t=new Date(start.getTime()+(i+1)*3600000);
+    const local=localHour(t,zone);
+    const issue=archives.find(x=>x.day===local?.day);
+    const valid=!!local && uniqueLocalHour(t,zone) && validIssue(issue?.issued_at,at) && validIssue(issue?.issued_at,t);
+    const estimate=valid?issue?.expected[local!.hour]:undefined;
+    const expected=typeof estimate==="number"&&Number.isFinite(estimate)&&estimate>=0?estimate:null;
+    return {start:t.toISOString(), end:new Date(t.getTime()+3600000).toISOString(), expected, issuedAt:expected!==null?issue?.issued_at:undefined, interval:expected!==null?issue?.interval:undefined};
+  });
+}

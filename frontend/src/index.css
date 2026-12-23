@@ -324,3 +324,49 @@ body { background: var(--dashboard-bg); }
 @media(max-width:850px) {.read-health {grid-template-columns:repeat(2,minmax(0,1fr));}}
 @media(max-width:600px) {.read-health{gap:7px}.read-health > div{padding:9px}.public-nav a{font-size:10px}.map-tools .map-wheel{display:none}.map-filter input,.map-filter select,.news-filters input,.news-filters select{font-size:16px}.monitor-actions > a{min-width:0;text-align:center}.location-row{min-height:58px}.coverage-audit:not([open]){max-height:none}}
 @media(max-width:350px) {.read-health {grid-template-columns:minmax(0,1fr);}}
+
+/* Forecast-first public dashboard. Keep the model/observations distinct. */
+.next-forecast {border:1px solid #365269; border-radius:18px; padding:clamp(16px,3vw,30px); display:grid;gap:18px;min-width:0;background:linear-gradient(140deg,#142f43,#101a29 65%);}
+.next-top,.next-controls,.next-timeline-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;min-width:0}
+.next-top h1{color:#f5faff;font-size:clamp(25px,4vw,38px);font-weight:680;letter-spacing:-.045em;line-height:1.15}
+.next-top p,.next-context p,.next-note,.next-primary small{font-size:14px;line-height:1.55;color:#b6c9db}
+.next-controls label{font-size:13px;font-weight:600;display:grid;gap:6px;flex:1;max-width:440px;min-width:0}
+.next-controls select{width:100%;min-height:46px;background:#0c1928;color:#f3f9ff;border:1px solid #456075;border-radius:8px;padding:10px;font-size:16px}
+.next-status{color:#a7e3cb;font-size:13px}
+.next-feature{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:22px}
+.next-primary,.next-context{min-width:0;display:grid;gap:7px;align-content:start}
+.next-label{font-size:15px;color:#c9dcec;font-weight:600}
+.next-number{font-size:clamp(46px,8vw,78px);font-weight:650;letter-spacing:-.06em;color:#8ee0f5;font-variant-numeric:tabular-nums;line-height:1.04}
+.next-primary>p{color:#d2e4f3;font-size:14px}.next-primary>strong{font-size:16px;color:#f5faff;overflow-wrap:anywhere}
+.next-context{background:#0b1827;border:1px solid #294356;padding:16px;border-radius:12px}
+.next-context h2,.next-timeline-heading h2{font-size:18px;font-weight:650;color:#eef7ff}
+.next-links{display:flex;gap:10px;flex-wrap:wrap}.next-links a{display:inline-flex;align-items:center;min-height:44px;color:#a9e3fa;text-decoration:underline;font-size:14px}
+.next-tabs{display:flex;gap:4px;flex-wrap:wrap}.next-tabs button{min-height:44px;min-width:44px;border:1px solid #3d576e;border-radius:8px;background:#122438;color:#dbeefa;font-size:13px;padding:6px 12px}
+.next-tabs button[aria-pressed=true]{background:#8edcf0;color:#09202e;font-weight:700;border-color:#8edcf0}
+.next-hours{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,130px),1fr));gap:8px}
+.next-hour{background:#0d1c2b;border:1px solid #30485c;border-radius:9px;padding:11px;display:grid;gap:6px;min-width:0}
+.next-hour>span:first-child{font-size:12px;color:#b6c9db}.next-hour-value{font-size:17px;font-weight:650;color:#e4f6ff}.next-hour-track{height:5px;border-radius:4px;background:#29394a;overflow:hidden}.next-hour-track i{display:block;height:100%;background:#7ed3ee;border-radius:4px}
+.next-note{font-size:12px}
+#system-diagnostics .read-health{grid-template-columns:repeat(2,minmax(0,1fr))}
+#system-diagnostics .read-health > div{background:#0c1724}
+.public-nav a:focus-visible,.monitor-button:focus-visible,.next-tabs button:focus-visible,.next-controls select:focus-visible{outline:2px solid #a4e9ff;outline-offset:2px}
+@media(max-width:850px){.next-feature{grid-template-columns:minmax(0,1fr)}.command-grid{display:flex;flex-direction:column}.command-left,.command-right{display:contents}.command-grid>#live-map{order:1}.command-grid>#city-forecasts{order:2}.command-grid>#verification{order:3}.command-grid>#calculation{order:4}.command-grid>#news-feed{order:5}.command-grid>#retraining{order:6}.command-grid>#system-diagnostics{order:10}.command-grid>*{min-width:0;width:100%}}
+@media(max-width:600px){.dashboard-header-inner>.monitor-tag{display:none}.public-nav{grid-template-columns:repeat(3,minmax(0,1fr));overflow:visible}.public-nav a{font-size:12px;flex-direction:row;white-space:normal;min-height:44px}.next-top{align-items:flex-start}.next-top .monitor-button{width:100%}.next-controls label{max-width:none;flex-basis:100%}.next-hours{grid-template-columns:repeat(2,minmax(0,1fr))}.next-tabs button{padding:6px 9px}.next-context{padding:12px}.next-forecast{gap:14px}.command-grid{gap:12px}.next-primary>strong{font-size:15px}}
+@media(max-width:850px){.command-grid>*{order:8}.command-grid>#cell-verification{order:4}.command-grid>#calculation{order:5}.command-grid>#news-feed{order:6}.command-grid>#retraining{order:7}}
+/* Instant anchors avoid fighting a user's touch or keyboard scrolling. */
+html{scroll-behavior:auto}
+@media(max-width:600px){.public-nav{grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}.public-nav a{font-size:10px;flex-direction:column;line-height:1.1;text-align:center;padding:6px 2px;min-height:52px}.next-feature{gap:12px}.next-top h1{font-size:25px}.next-forecast{padding:14px}.next-number{font-size:55px}.next-status{font-size:12px}}
+.next-forecast{overflow-anchor:none}
+/* Prevent native select and chart intrinsic widths expanding the entire page. */
+.dashboard-main,.public-monitor,.next-forecast{grid-template-columns:minmax(0,1fr)}
+.next-top>div,.next-timeline-heading>div,.next-controls>label{min-width:0;max-width:100%}
+.next-top p,.next-primary small,.next-label,.next-status{overflow-wrap:anywhere}
+.next-controls select{max-width:100%}
+@media(max-width:850px){
+ .command-grid{width:100%;min-width:0;max-width:100%}
+ .command-left>*,.command-right>*{width:100%;min-width:0;max-width:100%;order:8}
+ .command-left>#live-map{order:1}.command-left>#city-forecasts{order:2}
+ .command-right>#verification{order:3}.command-right>#cell-verification{order:4}
+ .command-left>#calculation{order:5}.command-left>#news-feed{order:6}
+ .command-right>#retraining{order:7}.command-right>#system-diagnostics{order:10}
+}

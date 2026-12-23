@@ -52,3 +52,26 @@ test("archived H3 cells absent from today's geometry remain visible",()=>{
  const slice=forecastSlice(archived,now,"follow",null);
  assert.equal(slice.cells.length,1);assert.equal(slice.cells[0].h3,"abc");
 });
+
+test("upcoming timeline changes at hour boundary and leaves unissued hours unknown",async()=>{
+ const {upcomingHourlyRows}=await import("../src/forecastTimeline.ts");
+ const ledger=[{day:"2026-12-20",issued_at:"2026-12-19T13:00:00Z",expected:Array.from({length:24},(_,h)=>h)}];
+ const rows=upcomingHourlyRows(ledger,now,"America/Chicago",24);
+ assert.equal(rows.length,24);
+ assert.equal(rows[0].start,"2026-12-20T18:00:00.000Z");
+ assert.equal(rows[0].expected,12);
+ assert.equal(rows[12].expected,null);
+ assert.equal(upcomingHourlyRows(ledger,new Date("2026-12-20T18:00:00Z"),"America/Chicago",1)[0].expected,13);
+ assert.equal(upcomingHourlyRows([{...ledger[0],issued_at:"2026-12-20T17:30:00Z"}],now,"America/Chicago",1)[0].expected,null);
+ assert.equal(upcomingHourlyRows(ledger,new Date("2026-12-21T05:50:00Z"),"America/Chicago",1)[0].expected,null);
+});
+test("upcoming half-hour zones, DST and real zero are handled",async()=>{
+ const {upcomingHourlyRows}=await import("../src/forecastTimeline.ts");
+ const ledger=[{day:"2026-12-20",issued_at:"2026-12-19T13:00:00Z",expected:Array(24).fill(0)}];
+ const row=upcomingHourlyRows(ledger,new Date("2026-12-20T17:05:00Z"),"Asia/Kolkata",1)[0];
+ assert.equal(row.start,"2026-12-20T17:30:00.000Z");
+ assert.equal(row.expected,0);
+ assert.equal(upcomingHourlyRows(ledger,now,undefined,1).length,0);
+ const dst=[{day:"2026-11-01",issued_at:"2026-10-31T12:00:00Z",expected:Array(24).fill(1)}];
+ assert.equal(upcomingHourlyRows(dst,new Date("2026-11-01T05:30:00Z"),"America/Chicago",1)[0].expected,null);
+});
