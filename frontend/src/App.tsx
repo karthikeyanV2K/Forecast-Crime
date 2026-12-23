@@ -12,6 +12,7 @@ export default function App() {
     <main className="dashboard-shell dashboard-main">
       <nav aria-label="Public dashboard sections" className="public-nav">
         <a href="#next-forecast"><Icon name="forecast" />Next forecast</a>
+        <a href="#area-advisories"><Icon name="engine" />Nearby alerts</a>
         <a href="#live-map"><Icon name="map" />Map</a>
         <a href="#news-feed"><Icon name="news" />News</a>
         <a href="#verification"><Icon name="engine" />Actuals</a>

@@ -16,7 +16,7 @@ import h3
 from forecast_learning import scores, cell_scores, count
 from forecast_intervals import issued_hourly_band
 from hourly_archive import partitions,merge_history,backfill_window
-from hourly_models import benchmark as benchmark_city
+from hourly_models import benchmark as benchmark_city, VERSION as CITY_MODEL_VERSION
 
 LAG = 14
 DAYS = 84
@@ -376,5 +376,5 @@ def refresh(prior=None,now=None,fetch=download,toronto_fetch=None):
     from toronto_hourly import source as toronto_source
     locations=dict(zip(SOURCES,values))
     locations["toronto"]=toronto_source(old.get("toronto",{}),now,**({"fetch":toronto_fetch} if toronto_fetch is not None else {}))
-    return {"fetched_at":now.isoformat(),"model":MODEL,"locations":locations,
+    return {"fetched_at":now.isoformat(),"model":"mixed-city-hour-models","engine_version":CITY_MODEL_VERSION,"locations":locations,
             "unsupported":UNSUPPORTED,"disclaimer":"Reported records only. H3 daily and eligible hourly aggregate counts are approximate, selected cells only. Unknown elsewhere."}

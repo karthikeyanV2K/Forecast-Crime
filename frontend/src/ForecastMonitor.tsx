@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import AreaAdvisories from "./AreaAdvisories";
 import NextForecast from "./NextForecast";
 import CellVerification from "./CellVerification";
 import { forecastAtlas } from "./forecastTimeline";
@@ -211,6 +212,7 @@ export default function ForecastMonitor() {
 
   return <section className={panel} aria-label="Public forecast engine">
     <NextForecast series={series} selected={active} onSelect={key=>{setCountry("");setPoint(undefined);selectSeries(key)}} now={new Date(minute*60000)} loading={loadingCount>0} readFailed={!!reads["global-hourly"]?.error||!online} refresh={refreshReads}/>
+    <AreaAdvisories snapshot={hourly} now={new Date()} unavailable={!online||!!reads["global-hourly"]?.error}/>
     <div className="command-grid">
     <div className="command-left">
     <section className={card} id="live-map">
