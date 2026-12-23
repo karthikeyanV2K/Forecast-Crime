@@ -370,3 +370,12 @@ html{scroll-behavior:auto}
  .command-left>#calculation{order:5}.command-left>#news-feed{order:6}
  .command-right>#retraining{order:7}.command-right>#system-diagnostics{order:10}
 }
+
+/* Opt-in, local-only safety advisory: no unsupported area is given a safe label. */
+.area-advisory{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+.area-advisory>p{font-size:14px;color:#c6d8e9;line-height:1.5}
+.advisory-status{padding:12px;border:1px solid #3e566c;border-radius:10px;background:#0c1928;color:#d9e9f3;font-size:14px;overflow-wrap:anywhere}
+.advisory-status small,.advisory-item small{display:block;color:#b5c9dc;margin-top:5px;font-size:12px}
+.advisory-list{display:grid;gap:8px}
+.advisory-item{padding:12px;border:1px solid #b99754;border-radius:10px;background:#262317;color:#f5e1b5;display:grid;gap:6px;font-size:14px}
+@media(max-width:600px){.public-nav{grid-template-columns:repeat(3,minmax(0,1fr))}.public-nav a{flex-direction:row;font-size:11px;min-height:44px}}

@@ -1,4 +1,5 @@
 import sys, unittest
+from unittest.mock import patch
 from pathlib import Path
 from datetime import datetime,timedelta,timezone
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"backend"))
@@ -9,6 +10,12 @@ def records(key,start,end):
     return [{"date":f"{start+timedelta(days=i)}T{h:02d}:00:00","latitude":41.88,"longitude":-87.63}
             for i in range((end-start).days) for h in range(24)]
 class HourlyTests(unittest.TestCase):
+    def test_mixed_snapshot_model_metadata(self):
+        with patch.object(g,"source",return_value={"metrics":{"model":g.CITY_MODEL_VERSION}}), patch("toronto_hourly.source",return_value={"metrics":{"model":"toronto-lagged-hour-count-v1"}}):
+            result=g.refresh(now=NOW,fetch=records)
+        self.assertEqual(result["model"],"mixed-city-hour-models")
+        self.assertEqual(result["engine_version"],g.CITY_MODEL_VERSION)
+        self.assertEqual(result["locations"]["toronto"]["metrics"]["model"],"toronto-lagged-hour-count-v1")
     def test_hourly_and_hex(self):
         s=g.source("chicago",{},NOW,records)
         self.assertEqual(s["state"],"forecast_available")

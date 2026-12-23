@@ -59,6 +59,18 @@ with sync_playwright() as pw:
         assert not errors,errors
         assert not writes,writes
         if width in (320,768,1440):
+            # Synthetic GPS coordinates only. Never request a real user's location.
+            page.context.grant_permissions(["geolocation"])
+            page.context.set_geolocation({"latitude":41.88,"longitude":-87.63,"accuracy":20})
+            page.get_by_role("link",name="Nearby alerts").click(timeout=5000)
+            advisory=page.locator("#area-advisories")
+            assert "No local area has sufficient independent evidence" in advisory.inner_text()
+            advisory.get_by_role("button",name="Enable nearby advisories").click(timeout=5000)
+            advisory.get_by_role("button",name="Stop location monitoring").wait_for()
+            assert advisory.locator(".advisory-item").count()==0
+            advisory.get_by_role("button",name="Stop location monitoring").click(timeout=5000)
+            assert advisory.get_by_role("button",name="Enable nearby advisories").is_visible()
+            assert not writes,writes
             page.get_by_role("link",name="View forecast map").click(timeout=5000)
             assert page.evaluate("location.hash")=="#live-map"
             page.get_by_role("combobox",name="Map layer").select_option("coverage")
