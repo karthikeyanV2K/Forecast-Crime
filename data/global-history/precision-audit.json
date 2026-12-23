@@ -1,0 +1,27 @@
+{
+  "uk_sample": {
+    "source": "https://data.police.uk/api/crimes-street/all-crime?lat=51.505&lng=-0.09&date=2025-10",
+    "scope": "one London-area query, October 2025; not national completeness",
+    "rows": 2481,
+    "with_street_label": 2481,
+    "with_anonymised_point": 2481,
+    "precision": "month, anonymised street points; no day or hour",
+    "sha256": "1904b286eba69130859401fd7c2dd24f7565a477616ff529db975068d4cb6098"
+  },
+  "chicago_sample": {
+    "source": "https://data.cityofchicago.org/resource/ijzp-q8t2.json?$select=date,primary_type,district,latitude,longitude&$limit=1000&$order=date%20ASC",
+    "scope": "first 1000 provider rows; not completeness",
+    "rows": 1000,
+    "with_reported_timestamp": 1000,
+    "with_provider_point": 920,
+    "precision": "reported local timestamp, provider coordinates approximate; not verified exact occurrence",
+    "sha256": "0c0019e2494f01c6616b9fbb8229cd6677f25edfe2666a2476a310984b0e320f"
+  },
+  "india_place_reference": {
+    "source": "https://download.geonames.org/export/dump/IN.zip",
+    "country": "IN",
+    "rows": 558349,
+    "precision": "populated place or island reference only, not crime coverage",
+    "sha256": "a1afce22e953e483f29db7fb639abc4b8882f088fbab7f1fbc44a534e83e6788"
+  }
+}

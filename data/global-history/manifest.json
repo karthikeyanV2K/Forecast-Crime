@@ -1,0 +1,631 @@
+{
+  "missing": "blank=unknown; 0=reported zero",
+  "schema": 1,
+  "sources": {
+    "chicago-hourly": {
+      "annual_totals_raw_sha256": "bf24a4c973a8e700bf58f0ee3d9edbe1f2e6e12706939ae1ef8a4f643d126001",
+      "files": [
+        {
+          "bytes": 10775,
+          "file": "chicago-2001.csv.gz",
+          "rows": 365,
+          "sha256": "08af881224ac031530186340169d4264b1185963d21a17cd5698c6a2f14c2578"
+        },
+        {
+          "bytes": 10801,
+          "file": "chicago-2002.csv.gz",
+          "rows": 365,
+          "sha256": "6a4170fb9a63869bc7722fdd4c2fa950e6cb76ee89a1082d73130ca6e7754cc8"
+        },
+        {
+          "bytes": 10820,
+          "file": "chicago-2003.csv.gz",
+          "rows": 365,
+          "sha256": "9bd65a6eacb49ea05922ebd43dd8b51affe86498db11d7be679c190cc54bbfee"
+        },
+        {
+          "bytes": 10808,
+          "file": "chicago-2004.csv.gz",
+          "rows": 366,
+          "sha256": "db0cbc32109f11d4a9e028c4a49c3aaf3377f3bc52268a248ce56a98d9346a1e"
+        },
+        {
+          "bytes": 10702,
+          "file": "chicago-2005.csv.gz",
+          "rows": 365,
+          "sha256": "2b89e6915b088178cfa450845e81b5a38062c1f817b1a7066557bf99e5db3c46"
+        },
+        {
+          "bytes": 10660,
+          "file": "chicago-2006.csv.gz",
+          "rows": 365,
+          "sha256": "c3ea5e80c0814087aa5f68bc11c57e590487c33f38e27fa5cf5d876cc122c7fd"
+        },
+        {
+          "bytes": 10677,
+          "file": "chicago-2007.csv.gz",
+          "rows": 365,
+          "sha256": "fb4b14b31fcf26b120987658c97aed6d5e38cc3cbf7bd930e5c99b0476cf2879"
+        },
+        {
+          "bytes": 10656,
+          "file": "chicago-2008.csv.gz",
+          "rows": 366,
+          "sha256": "997c7cd9a07b2101e7f8f2ee4649080836e9c0eec760a2c3f03052608ef200a2"
+        },
+        {
+          "bytes": 10449,
+          "file": "chicago-2009.csv.gz",
+          "rows": 365,
+          "sha256": "c3c24ccf2b2d668e8d20be477644f03bb801d3a72a243c42a15f65900ddad524"
+        },
+        {
+          "bytes": 10266,
+          "file": "chicago-2010.csv.gz",
+          "rows": 365,
+          "sha256": "10cb43d5d74a170a70205259c96399e419a50b1cccccff21512c7376e168b286"
+        },
+        {
+          "bytes": 10172,
+          "file": "chicago-2011.csv.gz",
+          "rows": 365,
+          "sha256": "fffb1a024f38710abdd92f7dca446a194a47b3856ccddbf4351c16473e517f97"
+        },
+        {
+          "bytes": 10106,
+          "file": "chicago-2012.csv.gz",
+          "rows": 366,
+          "sha256": "6881934fcfb8ee99d0171418df0880545687d0854bbd986413a0cbc3461f1260"
+        },
+        {
+          "bytes": 9895,
+          "file": "chicago-2013.csv.gz",
+          "rows": 365,
+          "sha256": "7dde06abc6420befdf4aeb0a6b93ee6b4e955b87c031c368941bb5138bb6b9a8"
+        },
+        {
+          "bytes": 9715,
+          "file": "chicago-2014.csv.gz",
+          "rows": 365,
+          "sha256": "56b9f0bf7de45a89b5a2bcd6d27e3e28a056d565e27a7a9dc8ede7441670940f"
+        },
+        {
+          "bytes": 9621,
+          "file": "chicago-2015.csv.gz",
+          "rows": 365,
+          "sha256": "38c6b6ce9244cb30b6e8223c441a7f71bfbe0caabb2b8fd02dfae35cdf242679"
+        },
+        {
+          "bytes": 9638,
+          "file": "chicago-2016.csv.gz",
+          "rows": 366,
+          "sha256": "7930ef8a6bf1344ff5db51a45eb6c0195d24b9cda6cf6c3e7e5c91eb8a51f104"
+        },
+        {
+          "bytes": 9650,
+          "file": "chicago-2017.csv.gz",
+          "rows": 365,
+          "sha256": "03be99ca1ed4fcd32355f69669db36628f3975a86fff14441c5be4cad6049183"
+        },
+        {
+          "bytes": 9652,
+          "file": "chicago-2018.csv.gz",
+          "rows": 365,
+          "sha256": "13bd8cdce79a66c8c5f53f3c0d97b8615f6527e831ee0c9c5bf405cd19860c8b"
+        },
+        {
+          "bytes": 9618,
+          "file": "chicago-2019.csv.gz",
+          "rows": 365,
+          "sha256": "e1d44eacc81f11ef4a8a3729cff8af73a238b3042ef5442fda44875ffec67ee5"
+        },
+        {
+          "bytes": 9311,
+          "file": "chicago-2020.csv.gz",
+          "rows": 366,
+          "sha256": "56a8701fb0a57932213bc83c1404dfd201d7bdd2c0ba8fdc02bb905756a7102a"
+        },
+        {
+          "bytes": 9237,
+          "file": "chicago-2021.csv.gz",
+          "rows": 365,
+          "sha256": "8e29188f39a493a010d41a955aa1ddff86ce0699b316475a8065c0d5e52ec1b4"
+        },
+        {
+          "bytes": 9526,
+          "file": "chicago-2022.csv.gz",
+          "rows": 365,
+          "sha256": "07e4c8dbd9bf8c9fbe1e5b626303e0b21e5088f8610174151b307deccd90f2f8"
+        },
+        {
+          "bytes": 9600,
+          "file": "chicago-2023.csv.gz",
+          "rows": 365,
+          "sha256": "ee92e8ba69c53d09b120461b9dfcb14668f83506d3655cb8d4ca2ba9c6490e60"
+        },
+        {
+          "bytes": 9581,
+          "file": "chicago-2024.csv.gz",
+          "rows": 366,
+          "sha256": "efd98dbae2be24963ab8e3da599dcd0d5073385faa91550e4c2c1bf39ad54d9b"
+        },
+        {
+          "bytes": 9432,
+          "file": "chicago-2025.csv.gz",
+          "rows": 365,
+          "sha256": "883c530753522eb5a52e6896c771dfb048a3a3b9af5272d35f7b932ba478bdcc"
+        }
+      ],
+      "time_precision": "reported local wall-clock hour; some occurrence times estimated; no DST disambiguation",
+      "unit": "provider records; homicide rows may be victim-level",
+      "url": "https://data.cityofchicago.org/resource/ijzp-q8t2.json",
+      "years": {
+        "2001": {
+          "missing_hour_bins": 0,
+          "observed_hour_bins": 8760,
+          "reported_rows": 485982,
+          "source_sha256": "379718a56a6ef52fc618b4681e97b3f92bd54f46f4e4c2b57f1396032c21b75e"
+        },
+        "2002": {
+          "missing_hour_bins": 0,
+          "observed_hour_bins": 8760,
+          "reported_rows": 486846,
+          "source_sha256": "6fd53702be6ac013348945f0885446e3cac0a2101c988d7df6997bb2e7316129"
+        },
+        "2003": {
+          "missing_hour_bins": 0,
+          "observed_hour_bins": 8760,
+          "reported_rows": 476016,
+          "source_sha256": "d1a40259691638d8a285da657159b0076ab9c3417202ebc071acd481f628ae25"
+        },
+        "2004": {
+          "missing_hour_bins": 0,
+          "observed_hour_bins": 8784,
+          "reported_rows": 469450,
+          "source_sha256": "df26baba7d2c175e8b5828188e7bf005168e84d57cd213ba743dc562eb2c109a"
+        },
+        "2005": {
+          "missing_hour_bins": 0,
+          "observed_hour_bins": 8760,
+          "reported_rows": 453805,
+          "source_sha256": "1ef02023f4c2bd827d5243a12761f55f331dcea74d55869fb080459d430e5352"
+        },
+        "2006": {
+          "missing_hour_bins": 0,
+          "observed_hour_bins": 8760,
+          "reported_rows": 448216,
+          "source_sha256": "2b55243b59a7fc3d405884a4e9e3ded5c9d2deb88e49a67f7099eb86f8b2fcc5"
+        },
+        "2007": {
+          "missing_hour_bins": 0,
+          "observed_hour_bins": 8760,
+          "reported_rows": 437119,
+          "source_sha256": "ea41295b9a5dbabb8fb0fe3fc43f118bfac491c7f23330c74984633f6e7acee2"
+        },
+        "2008": {
+          "missing_hour_bins": 0,
+          "observed_hour_bins": 8784,
+          "reported_rows": 427234,
+          "source_sha256": "e7a85d13a21dae7152f740c6579c2a05297e440d0744c9316d00acb415c0b599"
+        },
+        "2009": {
+          "missing_hour_bins": 0,
+          "observed_hour_bins": 8760,
+          "reported_rows": 392880,
+          "source_sha256": "66d4f5a3571cf2b9947e28251f28dbef7d862063e810a9cc14e541cb1bbbed9b"
+        },
+        "2010": {
+          "missing_hour_bins": 0,
+          "observed_hour_bins": 8760,
+          "reported_rows": 370590,
+          "source_sha256": "2482e264388b76e4325cc9b78dfac0aa5d99934e2aa1a498bf47e9db6bca0a56"
+        },
+        "2011": {
+          "missing_hour_bins": 0,
+          "observed_hour_bins": 8760,
+          "reported_rows": 352089,
+          "source_sha256": "44e97c3ab395605a8269e9920eae0355a17324fcdeb86ef65d47a70a798466f2"
+        },
+        "2012": {
+          "missing_hour_bins": 0,
+          "observed_hour_bins": 8784,
+          "reported_rows": 336411,
+          "source_sha256": "b0aa8d2b60915c2d270c2e8ce04373f0bf92c093f135c213359a6a2921124445"
+        },
+        "2013": {
+          "missing_hour_bins": 0,
+          "observed_hour_bins": 8760,
+          "reported_rows": 307644,
+          "source_sha256": "717d6011454e120e1da7e9f7d2ac80e99ee83946214580f4b581c36e57781ea6"
+        },
+        "2014": {
+          "missing_hour_bins": 0,
+          "observed_hour_bins": 8760,
+          "reported_rows": 275918,
+          "source_sha256": "d02f8a11eaea7a24cb3fe0e86368c089dbd07059955764c977a6f777230f00aa"
+        },
+        "2015": {
+          "missing_hour_bins": 0,
+          "observed_hour_bins": 8760,
+          "reported_rows": 264955,
+          "source_sha256": "1ce4776d5c6ce43c0e88a051d929cc9ecf5034ed442f8a195e08ccbb1b73676f"
+        },
+        "2016": {
+          "missing_hour_bins": 0,
+          "observed_hour_bins": 8784,
+          "reported_rows": 270051,
+          "source_sha256": "b9666c9e686c66f3322d2ab457d8ce1eb1f71c15012e24ac3dcdb9c698b39590"
+        },
+        "2017": {
+          "missing_hour_bins": 0,
+          "observed_hour_bins": 8760,
+          "reported_rows": 269355,
+          "source_sha256": "10ab8655ed4ad732ace3c13ae7f5de6adf3d2b02d84e49b0b19fdbe271dad09d"
+        },
+        "2018": {
+          "missing_hour_bins": 0,
+          "observed_hour_bins": 8760,
+          "reported_rows": 269261,
+          "source_sha256": "ad03f5c577e77ff0b22d121d659f863e268594a4464b25c070ccd7dcb588c82b"
+        },
+        "2019": {
+          "missing_hour_bins": 0,
+          "observed_hour_bins": 8760,
+          "reported_rows": 261953,
+          "source_sha256": "92eb335e8ae90d4be2593f67577003632fa3598b3309ee13601eb1b556922c9a"
+        },
+        "2020": {
+          "missing_hour_bins": 0,
+          "observed_hour_bins": 8784,
+          "reported_rows": 213115,
+          "source_sha256": "aa897bbda688279e33935858390025d67e941eed75b47226579efff661ec0af3"
+        },
+        "2021": {
+          "missing_hour_bins": 1,
+          "observed_hour_bins": 8759,
+          "reported_rows": 210053,
+          "source_sha256": "b90a4d0b7d05b077ab0dde2b9fafd1cb801d3f0e4f00e910d7286b510b47e891"
+        },
+        "2022": {
+          "missing_hour_bins": 1,
+          "observed_hour_bins": 8759,
+          "reported_rows": 240548,
+          "source_sha256": "e530ec780a5784e3a63b3a44c232e3c2d80067f3f93989bdc0655f59bcfa5864"
+        },
+        "2023": {
+          "missing_hour_bins": 1,
+          "observed_hour_bins": 8759,
+          "reported_rows": 263909,
+          "source_sha256": "e431d60f435f2d7fb3a599eafad5fb6bd8b6b0e3f5f702572bfc1675e73785a5"
+        },
+        "2024": {
+          "missing_hour_bins": 1,
+          "observed_hour_bins": 8783,
+          "reported_rows": 259719,
+          "source_sha256": "37857004cc48d5fd21382c36603f9e9e82e65b11bb5f1b109dbc5ec172c276ed"
+        },
+        "2025": {
+          "missing_hour_bins": 1,
+          "observed_hour_bins": 8759,
+          "reported_rows": 238344,
+          "source_sha256": "c3bc5564c2661e42139543c8fe436a3196091a1198395536f016203f346afbc2"
+        }
+      }
+    },
+    "econ-corruption": {
+      "countries": 113,
+      "files": [
+        {
+          "bytes": 2785,
+          "file": "unodc-econ-corruption-00.csv.gz",
+          "rows": 100,
+          "sha256": "517654279d24ea0b40cf305f3d503aa0ac62deb4a7b731ec18c151bfbe090d2a"
+        },
+        {
+          "bytes": 2508,
+          "file": "unodc-econ-corruption-01.csv.gz",
+          "rows": 100,
+          "sha256": "2d284d57d493d51a909ab29dd455c1633df9b858c1663daaba687268f2e79826"
+        },
+        {
+          "bytes": 2533,
+          "file": "unodc-econ-corruption-02.csv.gz",
+          "rows": 100,
+          "sha256": "ab2a0abbde7696bde3a94fe36de7a1b1b01e965a4374fd610d473e87a5e3094f"
+        },
+        {
+          "bytes": 231,
+          "file": "unodc-econ-corruption-03.csv.gz",
+          "rows": 2,
+          "sha256": "05eacb7580a00d36bcbbfb4d4168ed118b33a5d0e6c5435d2359da10ea3d33fc"
+        }
+      ],
+      "first_year": 2013,
+      "last_year": 2024,
+      "observations": 2268,
+      "raw_page_sha256": [
+        "efb8be0471811392daa01f8b74010bc2cace921b7164c31c3b8cd8086b72029e"
+      ],
+      "series": 302,
+      "series_with_30_contiguous_years": 0,
+      "unit": "reported offences",
+      "url": "https://data.unodc.org/api/dataset/v1/reports/econ-corruption/data"
+    },
+    "econ-environ": {
+      "countries": 83,
+      "files": [
+        {
+          "bytes": 2222,
+          "file": "unodc-econ-environ-00.csv.gz",
+          "rows": 100,
+          "sha256": "21057fc98bf6ed3bd6a74ba4fc4a8f558c000cf9813f1684db8b9a88a9f06411"
+        },
+        {
+          "bytes": 1994,
+          "file": "unodc-econ-environ-01.csv.gz",
+          "rows": 100,
+          "sha256": "f3dab3e27d9ca115bf09c58f45c19905e0f638de07d48517910ee5a2caf9e463"
+        },
+        {
+          "bytes": 1632,
+          "file": "unodc-econ-environ-02.csv.gz",
+          "rows": 72,
+          "sha256": "d0007a1e0fd1ae2c2fdd270025b6d834202ed07777fcba525c49653dcf935d57"
+        }
+      ],
+      "first_year": 2014,
+      "last_year": 2023,
+      "observations": 1539,
+      "raw_page_sha256": [
+        "c4ca6ca43b3173ee9dd3ee1c4be11d43eba2cec3c6c1ed7cb108ca4c1377bf3d"
+      ],
+      "series": 272,
+      "series_with_30_contiguous_years": 0,
+      "unit": "reported offences",
+      "url": "https://data.unodc.org/api/dataset/v1/reports/econ-environ/data"
+    },
+    "hom-victim": {
+      "countries": 196,
+      "files": [
+        {
+          "bytes": 4993,
+          "file": "unodc-hom-victim-00.csv.gz",
+          "rows": 100,
+          "sha256": "5f6c26a5be26097aa3bac650b6f46b8860356d6452e442226e00c0910ca50b27"
+        },
+        {
+          "bytes": 4628,
+          "file": "unodc-hom-victim-01.csv.gz",
+          "rows": 96,
+          "sha256": "f6480eea7f79770b90330e0f6f4a5aa2335ad3cb1b29c9244f3a1c43024f0ee5"
+        }
+      ],
+      "first_year": 2003,
+      "last_year": 2024,
+      "observations": 2895,
+      "raw_page_sha256": [
+        "e2d2e0302c6557c9301fb92a67ca13703854cf2f8e54238e60eb1526d46a917d"
+      ],
+      "series": 196,
+      "series_with_30_contiguous_years": 0,
+      "unit": "reported victims",
+      "url": "https://data.unodc.org/api/dataset/v1/reports/hom-victim/data"
+    },
+    "other-crime": {
+      "countries": 150,
+      "files": [
+        {
+          "bytes": 3616,
+          "file": "unodc-other-crime-00.csv.gz",
+          "rows": 100,
+          "sha256": "982e0d18922003c0d9b19f2ff8312d5d75da6af967da1dabed34734f0cd863e1"
+        },
+        {
+          "bytes": 3529,
+          "file": "unodc-other-crime-01.csv.gz",
+          "rows": 100,
+          "sha256": "745000aa8e3d54714f5b8eac9ea8285192750acf8e7f7eec7da3d8caf4bb37e5"
+        },
+        {
+          "bytes": 3987,
+          "file": "unodc-other-crime-02.csv.gz",
+          "rows": 100,
+          "sha256": "1fb552dcd9f88aef7a2632e8a7674c5ba9420e21bc8e4593156c53ead365cdec"
+        },
+        {
+          "bytes": 3756,
+          "file": "unodc-other-crime-03.csv.gz",
+          "rows": 100,
+          "sha256": "7d63621d998dece67944775bec9963b15f3e9aa2d238f658d8db014b423c3c42"
+        },
+        {
+          "bytes": 3813,
+          "file": "unodc-other-crime-04.csv.gz",
+          "rows": 100,
+          "sha256": "aa00373f363947c350e0fcd7d894ad8380ea5d587bc6c63bd28cf54d8f8abc13"
+        },
+        {
+          "bytes": 3174,
+          "file": "unodc-other-crime-05.csv.gz",
+          "rows": 100,
+          "sha256": "2dc8765fdc1f892244a2dd1d05720db703a7f5f580b8cfb5d8b2548e3c2c21e0"
+        },
+        {
+          "bytes": 3492,
+          "file": "unodc-other-crime-06.csv.gz",
+          "rows": 100,
+          "sha256": "3505b82178cf1960c5485c56873b071c766e15a96211d6fdfc178c7bc1ec09dc"
+        },
+        {
+          "bytes": 3680,
+          "file": "unodc-other-crime-07.csv.gz",
+          "rows": 100,
+          "sha256": "ea723c26e4c8e950aca6c4e7a4fd2c6a9cbad15ff67f3c5a86d19fca3940dd7e"
+        },
+        {
+          "bytes": 3424,
+          "file": "unodc-other-crime-08.csv.gz",
+          "rows": 100,
+          "sha256": "f185a99bd0b0992e7259c29301022b7f745a360d5442e170970690184512f326"
+        },
+        {
+          "bytes": 2465,
+          "file": "unodc-other-crime-09.csv.gz",
+          "rows": 69,
+          "sha256": "44b34983e693da2b15854db267345aa61f7379b763a3115d56929d34c300c435"
+        }
+      ],
+      "first_year": 2003,
+      "last_year": 2024,
+      "observations": 9276,
+      "raw_page_sha256": [
+        "37d6cd4d4b3a840d2e30f05170aa6e1437719f0a3854799757c0ceb44064c76c"
+      ],
+      "series": 969,
+      "series_with_30_contiguous_years": 0,
+      "unit": "reported offences",
+      "url": "https://data.unodc.org/api/dataset/v1/reports/other-crime/data"
+    },
+    "tip-offences": {
+      "countries": 162,
+      "files": [
+        {
+          "bytes": 2886,
+          "file": "unodc-tip-offences-00.csv.gz",
+          "rows": 100,
+          "sha256": "2bd755faa8a7f8a76effab55b78e748d0a442090f92e46562f5efa0412ba70c4"
+        },
+        {
+          "bytes": 1897,
+          "file": "unodc-tip-offences-01.csv.gz",
+          "rows": 62,
+          "sha256": "a640f8907baf1a418d51ddc3fbb3a1bd7fc8e257cc790bd4a79a9690cce7bafc"
+        }
+      ],
+      "first_year": 2010,
+      "last_year": 2023,
+      "observations": 1288,
+      "raw_page_sha256": [
+        "f9a4cbbd14a5e3261a307d3935ce66f671526c899e6e7d778276529b8391b203"
+      ],
+      "series": 162,
+      "series_with_30_contiguous_years": 0,
+      "unit": "reported offences",
+      "url": "https://data.unodc.org/api/dataset/v1/reports/tip-offences/data"
+    },
+    "violent-offences": {
+      "countries": 154,
+      "files": [
+        {
+          "bytes": 3565,
+          "file": "unodc-violent-offences-00.csv.gz",
+          "rows": 100,
+          "sha256": "705cbf749d6466bdce293478940a77ebe0f32414797d8244e24380a3b43fa1ff"
+        },
+        {
+          "bytes": 3753,
+          "file": "unodc-violent-offences-01.csv.gz",
+          "rows": 100,
+          "sha256": "511b276dff06d5b91857a28c2d8cf8623d037be78c188dc0188ab5070d5b230d"
+        },
+        {
+          "bytes": 4205,
+          "file": "unodc-violent-offences-02.csv.gz",
+          "rows": 100,
+          "sha256": "009cae9f60b4ba7824a3747230195eff2ace7610667147e68f9d35535d877f92"
+        },
+        {
+          "bytes": 3937,
+          "file": "unodc-violent-offences-03.csv.gz",
+          "rows": 100,
+          "sha256": "1a969ce1a6d25e15ecde9369c25fbe5a2e073e3512e5d6417386acb11b139173"
+        },
+        {
+          "bytes": 3860,
+          "file": "unodc-violent-offences-04.csv.gz",
+          "rows": 100,
+          "sha256": "5c962303a748d46502475cfc32b671051e53e17adba0fa0bb0b61d75bba01f2d"
+        },
+        {
+          "bytes": 3723,
+          "file": "unodc-violent-offences-05.csv.gz",
+          "rows": 100,
+          "sha256": "3ea4650476d6d4feaf6c923f9b871069bbf64d56fc2b7a48bf49b3aa75bef1f7"
+        },
+        {
+          "bytes": 3594,
+          "file": "unodc-violent-offences-06.csv.gz",
+          "rows": 100,
+          "sha256": "409118ab6b433a9e44ac628b22865ade2a8c4a9bc4a7a1f25d52f7e69a59cbb6"
+        },
+        {
+          "bytes": 3356,
+          "file": "unodc-violent-offences-07.csv.gz",
+          "rows": 100,
+          "sha256": "e1c40b098a50eb3bbed08d21b66bebc0e1c0ed30e7a0d7e5925b2806f1e2b2fb"
+        },
+        {
+          "bytes": 3920,
+          "file": "unodc-violent-offences-08.csv.gz",
+          "rows": 100,
+          "sha256": "2873941524458454aa73ff49e633915b0112001cc3039dd5fd2453b7d8334c84"
+        },
+        {
+          "bytes": 3238,
+          "file": "unodc-violent-offences-09.csv.gz",
+          "rows": 100,
+          "sha256": "f75c382268816cf58b7998629f56da02316c9276ac91a67210652419de0ba5c8"
+        },
+        {
+          "bytes": 3317,
+          "file": "unodc-violent-offences-10.csv.gz",
+          "rows": 100,
+          "sha256": "d15045112de4d091f750418c8e591abd07fc6557c00fc40a4a90ab0cef92c585"
+        },
+        {
+          "bytes": 1139,
+          "file": "unodc-violent-offences-11.csv.gz",
+          "rows": 32,
+          "sha256": "1e5bdc444a6e9d280433cdd52a938b89e1feb54f9598065b904254d571990b2a"
+        }
+      ],
+      "first_year": 2003,
+      "last_year": 2024,
+      "observations": 12673,
+      "raw_page_sha256": [
+        "cdd277b07ede01b9df639ac477f5ab6a191a62d39bfb5e33cd4b58a25266b382",
+        "36ed4affb6abb3bffb860f89c16fbccfc81f250069c5bf8010ac297ce9f4fd1a"
+      ],
+      "series": 1132,
+      "series_with_30_contiguous_years": 0,
+      "unit": "reported offences",
+      "url": "https://data.unodc.org/api/dataset/v1/reports/violent-offences/data"
+    },
+    "world-bank-rate": {
+      "countries": 194,
+      "files": [
+        {
+          "bytes": 21034,
+          "file": "wb-rate-00.csv.gz",
+          "rows": 100,
+          "sha256": "baa0be98cfe6cf1a810ff1f09e3e40175bb5b04b89b3afd22d3485ed2da0edd2"
+        },
+        {
+          "bytes": 17792,
+          "file": "wb-rate-01.csv.gz",
+          "rows": 94,
+          "sha256": "e9de8e08c43eec9ae80a4b286da6519f73f64be4125d29409b3de36cf48c5a10"
+        }
+      ],
+      "first_year": 1990,
+      "last_year": 2023,
+      "observations": 4047,
+      "raw_sha256": "5db5b11392894e7027ea79d45ce7564bdd9ed34b2f6bc7edadcbe7e4ead20de5",
+      "series": 194,
+      "series_with_30_contiguous_years": 38,
+      "unit": "victims per 100,000 population",
+      "url": "https://api.worldbank.org/v2/country/all/indicator/VC.IHR.PSRC.P5?date=1990:2025&format=json&per_page=20000"
+    }
+  },
+  "unavailable": {}
+}
