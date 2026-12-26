@@ -1,0 +1,82 @@
+{
+  "source": "NCRB Crime in India 2012",
+  "year": 2012,
+  "period": "year",
+  "precision": "source-era police jurisdictions",
+  "artifacts": {
+    "district": {
+      "url": "https://www.ncrb.mha.gov.in/uploads/2022/July/11/custom/crime-in-india/Table1.14.pdf",
+      "sha256": "55059f1c56627be89482d584171a7a9541551be34c124f4244fd751035da5985",
+      "bytes": 2463767
+    },
+    "city": {
+      "url": "https://www.ncrb.mha.gov.in/uploads/2022/July/11/custom/crime-in-india/Table1.15.pdf",
+      "sha256": "ef6c7e9f93ca33c12dfff5e696a402d7aec86a372ad0238589be0092c24d186a",
+      "bytes": 305227
+    },
+    "motives": {
+      "url": "https://www.ncrb.mha.gov.in/uploads/2022/July/11/custom/crime-in-india/Table-3.2.pdf",
+      "sha256": "df22d18138e25a3807d28238458e9391317b7e468e8647f357b4e266bc2994d9",
+      "bytes": 119569
+    }
+  },
+  "coverage": {
+    "police_districts": 776,
+    "cities": 79,
+    "states_uts": 35,
+    "category_columns": 30,
+    "motive_columns": 14,
+    "rows": 27710
+  },
+  "archive": [
+    {
+      "file": "district-00.csv.gz",
+      "table": "district",
+      "rows": 150,
+      "sha256": "aa9a8174e2ec81e45687646b095c42d57e8fbdfcaa8a20d943082e773dd837b4"
+    },
+    {
+      "file": "district-01.csv.gz",
+      "table": "district",
+      "rows": 150,
+      "sha256": "e3ce330397a9f1534f208bef13aac31d78ee538453c5348d79332bcd36430089"
+    },
+    {
+      "file": "district-02.csv.gz",
+      "table": "district",
+      "rows": 150,
+      "sha256": "6b1d55ce01356b00d07b3efe80ee972f970668f985137eb432d56e1d3c397ac8"
+    },
+    {
+      "file": "district-03.csv.gz",
+      "table": "district",
+      "rows": 150,
+      "sha256": "4ae0e728de105fd571ddaf4c4aca1e22896afc0718b85f28e5322bd3ce16043b"
+    },
+    {
+      "file": "district-04.csv.gz",
+      "table": "district",
+      "rows": 150,
+      "sha256": "143b0f91344a6514173d9bf2306281ec43b79736e7ea9c13494e0b4b97a82d8a"
+    },
+    {
+      "file": "district-05.csv.gz",
+      "table": "district",
+      "rows": 62,
+      "sha256": "9793a53cd9b438f042e13b83447196004c3a7590be68b327d1be99ea61ac37b3"
+    },
+    {
+      "file": "city-00.csv.gz",
+      "table": "city",
+      "rows": 79,
+      "sha256": "642bcd474cb45e170e2b3920379ef2b78ef642f7b98e48f64496deeb540a4936"
+    },
+    {
+      "file": "motives-00.csv.gz",
+      "table": "motives",
+      "rows": 35,
+      "sha256": "30cd7a69c191252364ea01466b25573767cdeb3e400e67bf94f3d9e69a7d15f3"
+    }
+  ],
+  "csv_sha256": "dedf2d1a5a13e9ade3662449bbdcfe2802c7952ea3460a33e603c380a417633d"
+}
