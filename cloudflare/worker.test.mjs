@@ -94,3 +94,17 @@ test("legacy hourly bookmarks serve the built index, never old Render HTML", asy
   }
   assert.equal((await worker.fetch(new Request(SITE + "/hourly", {method:"POST"}),assets)).status,405);
 });
+
+test("historical research evidence remains readable without Render or D1", async () => {
+  const worker = createWorker(() => { throw new Error("unexpected Render request"); });
+  const url = SITE + "/api/history-validation";
+  const { default: expected } = await import("../data/history-validation.json", { with: { type: "json" } });
+  const response = await worker.fetch(new Request(url), {});
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), expected);
+  assert.equal(expected.state, "retrospective_only");
+  assert.equal(await (await worker.fetch(new Request(url, {method:"HEAD"}), {})).text(), "");
+  for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+    assert.equal((await worker.fetch(new Request(url, {method}), {})).status, 405);
+  }
+});

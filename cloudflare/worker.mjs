@@ -1,4 +1,5 @@
 import { storageResponse } from "./storage.mjs";
+import historyValidation from "../data/history-validation.json" with { type: "json" };
 
 const BACKEND = "https://forecast-crime.onrender.com";
 const CRON_PATH = "/api/internal/forecast-refresh";
@@ -47,6 +48,13 @@ export function createWorker(upstreamFetch = fetch) {
       if (url.pathname === "/hourly" || url.pathname === "/hourly/") {
         if (!["GET", "HEAD"].includes(request.method)) return new Response(null, { status: 405, headers: { allow: "GET, HEAD" } });
         return env.ASSETS.fetch(new Request(new URL("/", url), request));
+      }
+      // Versioned, public research evidence: no Render wake-up or D1 writes.
+      if (url.pathname === "/api/history-validation") {
+        const headers = { "cache-control": "no-store", "content-type": "application/json" };
+        if (!["GET", "HEAD"].includes(request.method)) return Response.json({error:"Public dashboard is read-only"}, {status:405, headers:{...headers,allow:"GET, HEAD"}});
+        if (request.method === "HEAD") return new Response(null, {headers});
+        return Response.json(historyValidation, {headers});
       }
       const stored = await storageResponse(request, env);
       if (stored) return stored;
