@@ -1,0 +1,206 @@
+{
+  "annual": {
+    "econ-corruption": {
+      "country_count": 0,
+      "development_targets": 3,
+      "eligible_series": 0,
+      "holdout_targets": 3,
+      "holdout_ties": 0,
+      "holdout_wins": 0,
+      "horizon_years": 3,
+      "insufficient_series": 302,
+      "long_history_eligible": 0,
+      "median_relative_mae": null,
+      "nonzero_baseline_series": 0,
+      "promotion": "not_promoted; retrospective only",
+      "selected": {},
+      "series": 302,
+      "unit": "reported offences"
+    },
+    "econ-environ": {
+      "country_count": 0,
+      "development_targets": 3,
+      "eligible_series": 0,
+      "holdout_targets": 3,
+      "holdout_ties": 0,
+      "holdout_wins": 0,
+      "horizon_years": 3,
+      "insufficient_series": 272,
+      "long_history_eligible": 0,
+      "median_relative_mae": null,
+      "nonzero_baseline_series": 0,
+      "promotion": "not_promoted; retrospective only",
+      "selected": {},
+      "series": 272,
+      "unit": "reported offences"
+    },
+    "hom-victim": {
+      "country_count": 92,
+      "development_targets": 3,
+      "eligible_series": 92,
+      "holdout_targets": 3,
+      "holdout_ties": 48,
+      "holdout_wins": 25,
+      "horizon_years": 3,
+      "insufficient_series": 104,
+      "long_history_eligible": 0,
+      "median_relative_mae": 1.0,
+      "nonzero_baseline_series": 92,
+      "promotion": "not_promoted; retrospective only",
+      "selected": {
+        "mean10": 15,
+        "mean3": 13,
+        "mean5": 16,
+        "persistence": 48
+      },
+      "series": 196,
+      "unit": "reported victims"
+    },
+    "other-crime": {
+      "country_count": 54,
+      "development_targets": 3,
+      "eligible_series": 143,
+      "holdout_targets": 3,
+      "holdout_ties": 95,
+      "holdout_wins": 21,
+      "horizon_years": 3,
+      "insufficient_series": 826,
+      "long_history_eligible": 0,
+      "median_relative_mae": 1.0,
+      "nonzero_baseline_series": 143,
+      "promotion": "not_promoted; retrospective only",
+      "selected": {
+        "mean10": 20,
+        "mean3": 14,
+        "mean5": 14,
+        "persistence": 95
+      },
+      "series": 969,
+      "unit": "reported offences"
+    },
+    "tip-offences": {
+      "country_count": 24,
+      "development_targets": 3,
+      "eligible_series": 24,
+      "holdout_targets": 3,
+      "holdout_ties": 14,
+      "holdout_wins": 8,
+      "horizon_years": 3,
+      "insufficient_series": 138,
+      "long_history_eligible": 0,
+      "median_relative_mae": 1.0,
+      "nonzero_baseline_series": 24,
+      "promotion": "not_promoted; retrospective only",
+      "selected": {
+        "mean3": 3,
+        "mean5": 7,
+        "persistence": 14
+      },
+      "series": 162,
+      "unit": "reported offences"
+    },
+    "violent-offences": {
+      "country_count": 71,
+      "development_targets": 3,
+      "eligible_series": 302,
+      "holdout_targets": 3,
+      "holdout_ties": 159,
+      "holdout_wins": 66,
+      "horizon_years": 3,
+      "insufficient_series": 830,
+      "long_history_eligible": 0,
+      "median_relative_mae": 1.0,
+      "nonzero_baseline_series": 301,
+      "promotion": "not_promoted; retrospective only",
+      "selected": {
+        "mean10": 44,
+        "mean3": 52,
+        "mean5": 47,
+        "persistence": 159
+      },
+      "series": 1132,
+      "unit": "reported offences"
+    },
+    "world-bank-rate": {
+      "country_count": 97,
+      "development_targets": 3,
+      "eligible_series": 97,
+      "holdout_targets": 3,
+      "holdout_ties": 50,
+      "holdout_wins": 23,
+      "horizon_years": 3,
+      "insufficient_series": 97,
+      "long_history_eligible": 42,
+      "median_relative_mae": 1.0,
+      "nonzero_baseline_series": 97,
+      "promotion": "not_promoted; retrospective only",
+      "selected": {
+        "mean10": 10,
+        "mean20": 6,
+        "mean3": 19,
+        "mean5": 12,
+        "persistence": 50
+      },
+      "series": 194,
+      "unit": "victims per 100,000 population"
+    }
+  },
+  "chicago": {
+    "baseline": "baseline_180d",
+    "frequency": "local wall-clock hourly counts",
+    "holdout_beats_baseline": true,
+    "holdout_period": "2024\u20132025",
+    "mae": {
+      "holdout": {
+        "10y": 5.3895,
+        "1y": 5.3015,
+        "20y": 9.2348,
+        "3y": 5.4199,
+        "5y": 5.318,
+        "baseline_180d": 5.6007
+      },
+      "selection": {
+        "10y": 6.247,
+        "1y": 5.5214,
+        "20y": 11.3379,
+        "3y": 6.0649,
+        "5y": 5.8628,
+        "baseline_180d": 5.6831
+      }
+    },
+    "origins": {
+      "holdout": 104,
+      "selection": 104
+    },
+    "promotion": "not_promoted; retrospective only",
+    "reporting_embargo_days": 21,
+    "scored_hours": {
+      "holdout": 17470,
+      "selection": 17470
+    },
+    "selected": "1y",
+    "selection_period": "2022\u20132023",
+    "source": "Chicago citywide provider rows",
+    "target": "weekly fixed schedule, 168 hours per origin"
+  },
+  "india": {
+    "observations": 27710,
+    "status": "insufficient_history",
+    "years": [
+      2012
+    ]
+  },
+  "limitations": [
+    "No historical publication vintages; not prospective validation.",
+    "Annual rate and count series remain separate.",
+    "Single-year India observations cannot train a time-series model.",
+    "No street-level or individual forecasts.",
+    "No automatic model promotion or production writes."
+  ],
+  "provenance": {
+    "global_manifest_sha256": "a0f56a01eb7fe68fa01479653d694760fb6150b384758325bb9a99d4c5eb5ed4",
+    "india_manifest_sha256": "4ea3cb8d59fdbdf968594c4acc7f67da84c4349ad1052620e2623003310405eb"
+  },
+  "schema": 1,
+  "state": "retrospective_only"
+}

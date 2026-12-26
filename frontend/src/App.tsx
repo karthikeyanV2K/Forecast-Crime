@@ -1,5 +1,6 @@
 import { Icon } from "./AppParts";
 import ForecastMonitor from "./ForecastMonitor";
+import HistoryValidation from "./HistoryValidation";
 
 export default function App() {
   return <div className="app-bg min-h-screen">
@@ -17,8 +18,10 @@ export default function App() {
         <a href="#news-feed"><Icon name="news" />News</a>
         <a href="#verification"><Icon name="engine" />Actuals</a>
         <a href="#retraining"><Icon name="forecast" />Model</a>
+        <a href="#history-validation"><Icon name="engine" />Archive validation</a>
       </nav>
       <ForecastMonitor />
+      <HistoryValidation />
     </main>
   </div>;
 }
